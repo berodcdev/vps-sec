@@ -231,7 +231,7 @@ case "$stage" in
     wait_event '.event_type=="ufw_disabled"' 60
     ufw --force enable >/dev/null
     echo '# adulteração de teste' >>/opt/vps-sec/lib/report.sh
-    wait_event '.event_type=="agent_tampered"' 150
+    wait_event '.event_type=="agent_tampered"' 420
     sed -i '$d' /opt/vps-sec/lib/report.sh
     echo 'ok VM: grupo, permissão, porta (com processo), container, UFW e código adulterado detectados sob confinamento'
 

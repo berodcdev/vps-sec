@@ -32,7 +32,7 @@ def free_port():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--scenario', choices=['full', 'docker'], default='full')
-    parser.add_argument('--release', choices=['22.04', '24.04'], default='24.04')
+    parser.add_argument('--release', choices=['22.04', '24.04', '26.04'], default='24.04')
     parser.add_argument('--connect-port', type=int)
     parser.add_argument('--key', type=Path)
     parser.add_argument('--resume', action='store_true', help='retoma verify/upgrade após expiração já executada')
