@@ -145,6 +145,20 @@ case "$cmd" in
     alert_test
     ;;
 
+  _notify)
+    # Uso interno (uninstall): evento que nunca passa por dedup/teto.
+    # _notify <event_type> <severity> <mensagem>
+    require_root
+    detect_system
+    load_config
+    # shellcheck source=/dev/null
+    . "$VPS_SEC_PREFIX/lib/alert.sh"
+    [[ "${1:-}" =~ ^[a-z_]+$ ]] || die "_notify: evento inválido"
+    case "${2:-}" in info|low|medium|high|critical) : ;; *) die "_notify: severidade inválida" ;; esac
+    _alert_emit "$1" "$2" "$(jq -n --arg m "${3:-}" --arg u "${SUDO_USER:-root}" '{message:$m, by:$u}')" \
+      "Se ninguém autorizou, trate como adulteração do host" "$1"
+    ;;
+
   digest)
     require_root
     detect_system

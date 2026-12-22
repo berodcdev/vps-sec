@@ -41,6 +41,7 @@ finish_install() {
   trap - EXIT
   if (( PROMOTED && ! COMMITTED )); then
     msg "Falha na atualização — restaurando release e configuração anteriores"
+    printf 'upgrade %s\n' "$(date +%s)" >/var/lib/vps-sec/expected-stop 2>/dev/null || true
     systemctl stop vps-sec-monitor.service >/dev/null 2>&1 || true
     if [[ -n "$PREVIOUS" ]]; then
       ln -s "$PREVIOUS" "$STAGED.recover"
@@ -90,6 +91,7 @@ _source_get() {
 # A URL do webhook pode chegar pelo ambiente quando o pai repassa a execução
 # (nunca pelo argv do filho, que aparece no `ps`).
 WEBHOOK_URL="${VPS_SEC_WEBHOOK_URL:-}"
+WEBHOOK_SECRET="${VPS_SEC_WEBHOOK_SECRET:-}"
 CHANNEL="${VPS_SEC_CHANNEL:-}"
 PIN_VERSION=""
 DEV_BRANCH=""
@@ -101,6 +103,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --webhook-url) need_arg "$1" $# "${2:-}"; WEBHOOK_URL="$2"; shift ;;
     --webhook-url=*) WEBHOOK_URL="${1#*=}" ;;
+    --webhook-secret) need_arg "$1" $# "${2:-}"; WEBHOOK_SECRET="$2"; shift ;;
+    --webhook-secret=*) WEBHOOK_SECRET="${1#*=}" ;;
     --repo) need_arg "$1" $# "${2:-}"; REPO_FLAG="$2"; shift ;;
     --repo=*) REPO_FLAG="${1#*=}" ;;
     --channel) need_arg "$1" $# "${2:-}"; CHANNEL="$2"; shift ;;
@@ -130,6 +134,7 @@ fi
 case "$CHANNEL" in stable|canary) : ;; *) die "Canal inválido: $CHANNEL (use stable ou canary)" ;; esac
 [[ "$GITHUB_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "Repositório inválido: $GITHUB_REPO"
 [[ -z "$PIN_VERSION" || "$PIN_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Versão inválida: $PIN_VERSION (formato vX.Y.Z)"
+[[ -z "$WEBHOOK_SECRET" || "$WEBHOOK_SECRET" =~ ^([0-9a-fA-F]{2}){16,64}$ ]] || die "--webhook-secret deve ser hex com 32 a 128 caracteres (openssl rand -hex 32)"
 [[ "$STABLE_DELAY_HOURS" =~ ^[0-9]+$ ]] || die "VPS_SEC_STABLE_DELAY_HOURS inválido"
 [[ -z "$DEV_BRANCH" || "$DEV_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || die "Branch inválida: $DEV_BRANCH"
 
@@ -261,7 +266,7 @@ elif (( REMOTE )); then
   stage="$TMP"; TMP=""
   trap - EXIT
   VPS_SEC_STAGE_TMP="$stage" VPS_SEC_RELEASE_TAG="$tag" VPS_SEC_CHANNEL="$CHANNEL" \
-    VPS_SEC_WEBHOOK_URL="$WEBHOOK_URL" VPS_SEC_REPO="$GITHUB_REPO" \
+    VPS_SEC_WEBHOOK_URL="$WEBHOOK_URL" VPS_SEC_WEBHOOK_SECRET="$WEBHOOK_SECRET" VPS_SEC_REPO="$GITHUB_REPO" \
     exec bash "$stage/src/install.sh"
 else
   msg "Instalando a partir do pacote local: $LOCAL_DIR"
@@ -341,16 +346,19 @@ PROMOTED=1
 ln -sf "$PREFIX/bin/vps-sec" "$BIN_LINK"
 
 # Grave como literal Bash: URLs podem conter &, aspas e caracteres de shell.
-write_webhook() {
-  local value="$1" line tmp
-  [[ "$value" == http://* || "$value" == https://* ]] || die "Webhook deve usar HTTP(S)"
-  [[ "$value" != *[$'\n\r']* ]] || die "Webhook contém quebra de linha"
-  printf -v line 'WEBHOOK_URL=%q' "$value"
+write_config_key() {
+  local key="$1" value="$2" line tmp
+  [[ "$value" != *[$'\n\r']* ]] || die "$key contém quebra de linha"
+  printf -v line '%s=%q' "$key" "$value"
   tmp="$(mktemp "$CONFIG_DIR/.config.XXXXXX")"
-  awk '!/^WEBHOOK_URL=/' "$CONFIG" >"$tmp"
+  awk -v k="$key=" 'index($0, k) != 1' "$CONFIG" >"$tmp"
   printf '%s\n' "$line" >>"$tmp"
   chmod 600 "$tmp"
   mv "$tmp" "$CONFIG"
+}
+write_webhook() {
+  [[ "$1" == http://* || "$1" == https://* ]] || die "Webhook deve usar HTTP(S)"
+  write_config_key WEBHOOK_URL "$1"
 }
 
 # ── 4. Config ───────────────────────────────────────────────────────────────
@@ -371,6 +379,7 @@ else
     [[ -n "$w" ]] && write_webhook "$w"
   fi
 fi
+if [[ -n "$WEBHOOK_SECRET" ]]; then write_config_key WEBHOOK_SECRET "$WEBHOOK_SECRET"; msg "WEBHOOK_SECRET atualizado (POSTs assinados com HMAC)."; fi
 chown root:root "$CONFIG"; chmod 600 "$CONFIG"
 
 # ── 5. Units systemd ────────────────────────────────────────────────────────
@@ -388,6 +397,8 @@ systemctl daemon-reload
 # cima) o daemon já está ativo e continuaria com o código antigo em memória.
 # `restart` recarrega o código novo; se estiver parado, apenas inicia.
 systemctl enable vps-sec-monitor.service >/dev/null 2>&1 || die "falha ao habilitar monitor"
+# Parada esperada: o monitor não confunde o restart do upgrade com sabotagem.
+printf 'upgrade %s\n' "$(date +%s)" >/var/lib/vps-sec/expected-stop
 systemctl restart vps-sec-monitor.service >/dev/null 2>&1 || die "monitor não (re)iniciou"
 # Exija os dois workers vivos e o mesmo PID por três amostras consecutivas.
 healthy=0

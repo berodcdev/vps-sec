@@ -166,6 +166,12 @@ config_defaults() {
   ATTACKERS_RETENTION_DAYS=365
   ALERT_COOLDOWN=900
   GLOBAL_ALERT_CAP_HOUR=30
+  # Orçamento próprio para severidade high; critical nunca é cortado.
+  GLOBAL_ALERT_CAP_HOUR_HIGH=60
+  # Sinal de vida ao webhook (s). 0 desliga. O n8n alerta após 2 ausências.
+  HEARTBEAT_INTERVAL=600
+  # Segredo HMAC (hex, 32–128 caracteres). Vazio = POST sem assinatura.
+  WEBHOOK_SECRET=""
   SCAN_INTERVAL=60
   INTEGRITY_WATCHLIST="/etc/ssh/sshd_config /etc/ssh/sshd_config.d /etc/sudoers /etc/sudoers.d /etc/passwd /etc/shadow /etc/docker/daemon.json /root/.ssh/authorized_keys /etc/crontab /etc/cron.d"
   # Auto-learn: absorve a novidade no baseline logo após alertá-la uma vez.
@@ -228,7 +234,8 @@ load_config() {
          SSH_ALERT_ON_SUCCESS AUDIT_RETENTION_DAYS FAIL_BURST_THRESHOLD FAIL_BURST_WINDOW \
          BURST_AGGREGATE_WINDOW BURST_REPLAY_GRACE \
          REPORT_TIMEZONE REPORT_TZ_LABEL ATTACKERS_RETENTION_DAYS \
-         ALERT_COOLDOWN GLOBAL_ALERT_CAP_HOUR SCAN_INTERVAL INTEGRITY_WATCHLIST \
+         ALERT_COOLDOWN GLOBAL_ALERT_CAP_HOUR GLOBAL_ALERT_CAP_HOUR_HIGH HEARTBEAT_INTERVAL \
+         WEBHOOK_SECRET SCAN_INTERVAL INTEGRITY_WATCHLIST \
          CONTAINER_HEALTH_ENABLED CONTAINER_DOWN_ROUNDS RESTART_LOOP_DELTA BACKUP_WATCH \
          BACKUP_DEFAULT_MAX_AGE_DAYS MONITOR_AUTOLEARN DOCKER_DOWN_ROUNDS DOCKER_TIMEOUT
 }
@@ -239,14 +246,14 @@ config_validate() {
   local key value failed=0
   for key in AUDIT_RETENTION_DAYS FAIL_BURST_THRESHOLD FAIL_BURST_WINDOW \
     BURST_AGGREGATE_WINDOW BURST_REPLAY_GRACE ATTACKERS_RETENTION_DAYS \
-    ALERT_COOLDOWN GLOBAL_ALERT_CAP_HOUR SCAN_INTERVAL CONTAINER_DOWN_ROUNDS \
-    RESTART_LOOP_DELTA DOCKER_DOWN_ROUNDS DOCKER_TIMEOUT BACKUP_DEFAULT_MAX_AGE_DAYS; do
+    ALERT_COOLDOWN GLOBAL_ALERT_CAP_HOUR GLOBAL_ALERT_CAP_HOUR_HIGH HEARTBEAT_INTERVAL \
+    SCAN_INTERVAL CONTAINER_DOWN_ROUNDS RESTART_LOOP_DELTA DOCKER_DOWN_ROUNDS DOCKER_TIMEOUT BACKUP_DEFAULT_MAX_AGE_DAYS; do
     value="${!key}"
     if [[ ! "$value" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
       error "$key deve ser inteiro decimal entre 0 e 999999999"; failed=1; continue
     fi
     case "$key" in
-      ALERT_COOLDOWN|BURST_REPLAY_GRACE) : ;;
+      ALERT_COOLDOWN|BURST_REPLAY_GRACE|HEARTBEAT_INTERVAL) : ;;
       *) if [[ "$value" == 0 ]]; then error "$key deve ser maior que zero"; failed=1; fi ;;
     esac
   done
@@ -257,6 +264,9 @@ config_validate() {
   if [[ -n "$WEBHOOK_URL" ]]; then
     case "$WEBHOOK_URL" in http://?*|https://?*) : ;; *) error "WEBHOOK_URL deve usar HTTP(S)"; failed=1 ;; esac
     if [[ "$WEBHOOK_URL" == *[$'\n\r']* ]]; then error "WEBHOOK_URL contém quebra de linha"; failed=1; fi
+  fi
+  if [[ -n "$WEBHOOK_SECRET" && ! "$WEBHOOK_SECRET" =~ ^([0-9a-fA-F]{2}){16,64}$ ]]; then
+    error "WEBHOOK_SECRET deve ser hex com 32 a 128 caracteres (gere com: openssl rand -hex 32)"; failed=1
   fi
   (( failed == 0 ))
 }

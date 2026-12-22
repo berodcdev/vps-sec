@@ -9,6 +9,8 @@ monitor_scan_loop() {
     # Uma foto por rodada: deploy entre coletas não pode ser adotado sem alerta.
     unset _CONTAINER_SCAN_SNAPSHOT
     _CONTAINER_SCAN_FAILED=0
+    # Novidades cortadas pelo teto nesta rodada não entram no baseline.
+    ALERT_CAPPED_KEYS=""
     local snapshot
     if snapshot="$(container_snapshot)"; then
       _CONTAINER_SCAN_SNAPSHOT="$snapshot"
@@ -142,8 +144,14 @@ _scan_ports() {
   if _autolearn; then
     local keep newbase
     keep="$(comm -12 <(printf '%s\n' "$cur_s") <(printf '%s\n' "$base_s") 2>/dev/null)"
+    # Confirmada mas cortada pelo teto: fica fora do baseline e volta a ser
+    # alertada na próxima janela, em vez de sumir sem aviso.
+    local absorbed="" l
+    while IFS= read -r l; do
+      [[ -n "$l" ]] && ! alert_was_capped "port:$l" && absorbed+="$l"$'\n'
+    done <<<"$confirmed"
     newbase="$(_sorted_lines "$keep
-$confirmed")"
+$absorbed")"
     if [[ "$newbase" != "$base_s" ]]; then
       _baseline_store ports.txt "$newbase" || return 1
       _baseline_stamp_ports_format
@@ -198,7 +206,14 @@ _absorb_containers() {
     if (( rounds < ${CONTAINER_DOWN_ROUNDS:-2} )); then pending+="$missing"$'\n';
     else _rounds_reset "$key"; fi
   done < <(comm -23 <(_sorted_lines "$expected") <(_sorted_lines "$current"))
-  current="$(_sorted_lines "$current
+  # Serviço novo cujo alerta foi cortado pelo teto ainda não é "conhecido".
+  local id kept=""
+  while IFS= read -r id; do
+    [[ -z "$id" ]] && continue
+    if ! grep -qxF -- "$id" <<<"$expected" && alert_was_capped "container:$id"; then continue; fi
+    kept+="$id"$'\n'
+  done <<<"$current"
+  current="$(_sorted_lines "$kept
 $pending")"
   [[ "$current" == "$expected" ]] && return 0
   _baseline_store containers.txt "$current" || return 1
@@ -263,6 +278,24 @@ _scan_integrity() {
   # o hash antigo só produziria repetição. Uma alteração posterior tem hash
   # diferente e volta a alertar.
   if _autolearn && [[ -n "$changed$removed" ]]; then
+    # Alteração cortada pelo teto mantém o hash ANTIGO no baseline (ou fica de
+    # fora, se o arquivo é novo): ela volta a alertar na próxima janela.
+    local newbase="" f h oldline
+    while IFS= read -r line; do
+      [[ -z "$line" ]] && continue
+      h="${line%% *}"; f="${line#*  }"
+      if alert_was_capped "integrity:$f:$h"; then
+        oldline="$(awk -v f="$f" '{p=$0; sub(/^[^ ]+  /, "", p)} p==f {print; exit}' "$base")"
+        [[ -n "$oldline" ]] && newbase+="$oldline"$'\n'
+      else
+        newbase+="$line"$'\n'
+      fi
+    done <<<"$current"
+    while IFS= read -r f; do
+      [[ -n "$f" ]] && alert_was_capped "integrity:$f:deleted" \
+        && newbase+="$(awk -v f="$f" '{p=$0; sub(/^[^ ]+  /, "", p)} p==f {print; exit}' "$base")"$'\n'
+    done <<<"$removed"
+    current="$(printf '%s' "$newbase" | sed '/^$/d')"
     _baseline_store integrity.sha256 "$current" || return 1
     log_file "autolearn_integrity baseline de integridade sincronizado" "$VPS_SEC_LOG_DIR/monitor.log"
   fi

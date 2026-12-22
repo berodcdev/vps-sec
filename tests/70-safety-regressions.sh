@@ -123,7 +123,7 @@ audit_appstack
 chk 'IDs de aplicação sobrevivem a deploy Compose' "$(cut -f1 "$REPORT_FINDINGS_FILE" | sort -u)" "$old_ids"
 
 # Literal de URL não pode executar shell ao carregar o config.
-. <(sed -n '/^write_webhook() {/,/^}/p' "$SRC/install.sh")
+. <(sed -n '/^write_config_key() {/,/^}/p; /^write_webhook() {/,/^}/p' "$SRC/install.sh")
 CONFIG_DIR="$TESTROOT/config-dir"
 mkdir -p "$CONFIG_DIR"
 CONFIG="$CONFIG_DIR/config"

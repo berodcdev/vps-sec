@@ -6,6 +6,15 @@
 # URL para onde os alertas JSON são enviados via POST.
 WEBHOOK_URL=""
 
+# Segredo HMAC compartilhado com o n8n (hex). Com ele, cada POST leva
+# X-VpsSec-Timestamp e X-VpsSec-Signature: sha256=HMAC(segredo, "ts.corpo").
+# Gere com: openssl rand -hex 32. Vazio = sem assinatura.
+WEBHOOK_SECRET=""
+
+# Sinal de vida (segundos). O n8n deve alertar "host silencioso" quando dois
+# heartbeats seguidos faltarem. 0 desliga (não recomendado).
+HEARTBEAT_INTERVAL=600
+
 # Nome amigável do host nos alertas (campo "hostname" do payload).
 # Vazio = usa o IP primário do servidor (melhor que o hostname padrão do
 # provedor, ex.: "srv1359..."). Defina um nome se preferir, ex.: "vps-n8n-01".
@@ -52,8 +61,11 @@ ATTACKERS_RETENTION_DAYS=365
 # ── Anti-flood ──────────────────────────────────────────────────────────────
 # Tempo (segundos) em que alertas repetidos da mesma chave são suprimidos.
 ALERT_COOLDOWN=900
-# Máximo de alertas por hora antes de emitir 'alert_storm' e silenciar.
+# Máximo por hora de alertas info..medium antes do 'alert_storm'.
 GLOBAL_ALERT_CAP_HOUR=30
+# Orçamento separado para high. critical nunca é cortado. Novidade cortada
+# pelo teto não entra no baseline: volta a alertar na janela seguinte.
+GLOBAL_ALERT_CAP_HOUR_HIGH=60
 
 # ── Monitor ─────────────────────────────────────────────────────────────────
 # Intervalo (segundos) entre varreduras de estado (portas/containers/integridade).

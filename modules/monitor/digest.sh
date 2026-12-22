@@ -59,7 +59,9 @@ _digest_build_and_send() {
   fi
 
   # Tamanho do spool.
-  local spool; spool="$(find "$VPS_SEC_STATE/spool" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
+  local spool dead
+  spool="$(find "$VPS_SEC_STATE/spool" -maxdepth 1 -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
+  dead="$(find "$VPS_SEC_STATE/spool/dead" -maxdepth 1 -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
 
   # Reincidentes do histórico permanente (não só das 24h) + estado do fail2ban.
   local repeat_offenders="[]" attackers_total=0 f2b_status="absent" f2b_banned=0
@@ -74,14 +76,14 @@ _digest_build_and_send() {
   details="$(jq -n \
     --argjson score "${score:-null}" --arg grade "${grade:-null}" \
     --argjson events "$events_json" --argjson top_ips "$top_ips" \
-    --argjson sec "${sec_pending:-0}" --argjson spool "${spool:-0}" \
+    --argjson sec "${sec_pending:-0}" --argjson spool "${spool:-0}" --argjson dead "${dead:-0}" \
     --argjson absorbed "$absorbed" \
     --argjson repeat "$repeat_offenders" --argjson atotal "${attackers_total:-0}" \
     --arg f2b "$f2b_status" --argjson f2bb "${f2b_banned:-0}" \
     --arg period "$(fmt_period "$(( $(epoch) - 86400 ))" "$(epoch)")" \
     '{audit_score:$score, audit_grade:$grade, events_24h:$events,
       top_attacker_ips:$top_ips, security_updates_pending:$sec,
-      spooled_alerts:$spool, state_changes_24h:$absorbed,
+      spooled_alerts:$spool, dead_letters:$dead, state_changes_24h:$absorbed,
       period_local:(if $period=="" then null else $period end),
       repeat_offenders:$repeat, attackers_known:$atotal,
       fail2ban:{status:$f2b, currently_banned:$f2bb}}')"

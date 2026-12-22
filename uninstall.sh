@@ -30,6 +30,15 @@ if [[ -f "$STATE/ssh-harden-pending" || -f "$STATE/ufw-harden-pending" ]]; then
   exit 1
 fi
 
+# Desinstalar o agente desliga a detecção: isso sempre vira um alerta, para
+# que uma remoção não autorizada não passe em silêncio.
+if [[ -x "$PREFIX/bin/vps-sec" ]]; then
+  "$PREFIX/bin/vps-sec" _notify agent_uninstalled high \
+    "vps-sec desinstalado (purge=$PURGE) por ${SUDO_USER:-root}" >/dev/null 2>&1 \
+    || msg "aviso: não foi possível avisar o webhook sobre a desinstalação"
+fi
+printf 'uninstall %s\n' "$(date +%s)" >"$STATE/expected-stop"
+
 msg "Parando e desabilitando serviços..."
 for u in vps-sec-monitor.service vps-sec-audit.timer vps-sec-digest.timer \
          vps-sec-update.timer vps-sec-audit.service vps-sec-digest.service \
