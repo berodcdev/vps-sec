@@ -11,7 +11,7 @@ audit_services() {
       local backend="" logfiles=""
       backend="$(fail2ban-client get sshd logencoding >/dev/null 2>&1 && \
                  grep -rhiE '^\s*backend\s*=' /etc/fail2ban/jail.d/ /etc/fail2ban/jail.local 2>/dev/null \
-                 | head -1 | sed 's/.*=[[:space:]]*//')"
+                 | sed -n '1,1p' | sed 's/.*=[[:space:]]*//')"
       logfiles="$(fail2ban-client get sshd logpath 2>/dev/null | grep -oE '/[^ ,]+' || true)"
       if [[ "$backend" == "systemd" ]]; then
         report_pass "SVC-001" "high" "fail2ban ativo, jail sshd lendo o journald"
@@ -69,7 +69,7 @@ audit_services() {
   # SVC-004: reboot pendente.
   if [[ -f /var/run/reboot-required ]]; then
     report_warn "SVC-004" "high" "Reboot pendente" \
-      "$(cat /var/run/reboot-required 2>/dev/null | head -1)" "SVC-004"
+      "$(head -1 /var/run/reboot-required 2>/dev/null)"
   else
     report_pass "SVC-004" "high" "Sem reboot pendente"
   fi

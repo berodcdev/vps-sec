@@ -24,6 +24,9 @@ json="$("$SRC/bin/vps-sec" audit --json --quiet 2>/dev/null)"
 chk "JSON é válido" "$(jq -e 'has("findings")' <<<"$json" 2>/dev/null)" "true"
 chk "score é número" "$(jq -r '.score|type' <<<"$json")" "number"
 
+"$SRC/bin/vps-sec" audit --scheduled >/dev/null 2>&1
+chk "auditoria agendada bem executada não falha por finding" "$?" "0"
+
 echo "== findings advisory não sugerem harden inexistente =="
 # App-stack e backup moram em compose/stacks fora do controle da ferramenta.
 # Se carregarem fix_id, o relatório imprime "corrigir: vps-sec harden --only X"
@@ -60,5 +63,15 @@ chk "snapshot não foi escrito" \
 WEBHOOK_URL="" "$SRC/bin/vps-sec" audit --json --quiet >/dev/null 2>&1
 chk "snapshot gravado mesmo sem webhook" \
   "$([[ -f "$VPS_SEC_STATE/audit-prev-ids.txt" ]] && echo sim || echo nao)" "sim"
+
+echo "== retenção preserva arquivos alheios e relatório atual =="
+. "$SRC/lib/common.sh"
+. "$SRC/modules/audit/run.sh"
+touch "$VPS_SEC_LOG_DIR/audit-20000101.json" "$VPS_SEC_LOG_DIR/audit-20000101.txt" "$VPS_SEC_LOG_DIR/custom.json"
+touch -d '40 days ago' "$VPS_SEC_LOG_DIR/audit-20000101.json" "$VPS_SEC_LOG_DIR/audit-20000101.txt" "$VPS_SEC_LOG_DIR/custom.json"
+_audit_prune_reports
+chk "dois relatórios antigos removidos" "$(find "$VPS_SEC_LOG_DIR" -name 'audit-20000101.*' | wc -l)" "0"
+chk "arquivo alheio preservado" "$([[ -f "$VPS_SEC_LOG_DIR/custom.json" ]] && echo sim)" "sim"
+chk "latest continua apontando para arquivo existente" "$([[ -f "$VPS_SEC_LOG_DIR/audit-latest.json" ]] && echo sim)" "sim"
 
 echo; [[ $fail -eq 0 ]] && echo "TODOS OS TESTES PASSARAM" || echo "HOUVE FALHAS"; exit $fail

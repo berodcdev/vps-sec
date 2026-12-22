@@ -8,9 +8,9 @@ audit_authlog() {
   fi
 
   local logs
-  logs="$(journalctl _COMM=sshd --since "24 hours ago" -o cat 2>/dev/null || true)"
-  if [[ -z "$logs" ]]; then
-    logs="$(journalctl -t sshd -t sshd-session --since "24 hours ago" -o cat 2>/dev/null || true)"
+  if ! logs="$(journalctl -t sshd -t sshd-session --since "24 hours ago" -o cat 2>/dev/null)"; then
+    report_skip "LOG-000" "Consulta ao journal de SSH falhou"
+    return 0
   fi
   if [[ -z "$logs" ]]; then
     report_info "LOG-000" "Sem logs de SSH nas últimas 24h"
@@ -19,11 +19,10 @@ audit_authlog() {
 
   # LOG-001: falhas de autenticação por IP.
   local fails
-  fails="$(grep -cE 'Failed password|Invalid user|authentication failure' <<<"$logs" || true)"
+  fails="$(grep -cE '^(Failed password|Invalid user|pam_.*authentication failure)' <<<"$logs" || true)"
   fails="${fails:-0}"
   local top_ips
-  top_ips="$(grep -oE 'from [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' <<<"$logs" \
-             | awk '{print $2}' | sort | uniq -c | sort -rn | head -5 \
+  top_ips="$(auth_failed_ips <<<"$logs" | sort | uniq -c | sort -rn | sed -n '1,5p' \
              | awk '{printf "%s(%s) ", $2, $1}')"
 
   if [[ "$fails" -gt 500 ]]; then
@@ -40,9 +39,9 @@ audit_authlog() {
 
   # LOG-002: logins bem-sucedidos (informativo, útil no relatório).
   local ok_logins
-  ok_logins="$(grep -E 'Accepted (password|publickey)' <<<"$logs" \
-               | grep -oE 'for [^ ]+ from [0-9.]+' | sort | uniq -c | sort -rn \
-               | head -5 | tr '\n' ';')"
+  ok_logins="$(grep -E '^Accepted (password|publickey|keyboard-interactive/pam|hostbased|gssapi-with-mic)' <<<"$logs" \
+               | grep -oE 'for [^ ]+ from [0-9a-fA-F:.]+' | sort | uniq -c | sort -rn \
+               | sed -n '1,5p' | tr '\n' ';')"
   [[ -n "$ok_logins" ]] && report_info "LOG-002" "Logins SSH aceitos (24h)" "$ok_logins"
 
   # LOG-003: volume de "Invalid user" (scanning ativo).

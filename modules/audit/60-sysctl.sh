@@ -16,12 +16,15 @@ audit_sysctl() {
     "fs.protected_hardlinks=1"
   )
 
-  local bad=""
+  local bad="" unknown=""
   local kv key want have
   for kv in "${keys[@]}"; do
     key="${kv%%=*}"; want="${kv#*=}"
-    have="$(sysctl -n "$key" 2>/dev/null || echo NA)"
-    [[ "$have" == "NA" ]] && continue
+    if ! have="$(sysctl -n "$key" 2>/dev/null)" || [[ ! "$have" =~ ^[0-9]+$ ]]; then
+      unknown+="$key "; continue
+    fi
+    # Loose reverse-path filtering mantém proteção sem quebrar VPN/rotas assimétricas.
+    [[ "$key" == "net.ipv4.conf.all.rp_filter" && "$have" == "2" ]] && continue
     # kptr_restrict: aceita >=1.
     if [[ "$key" == "kernel.kptr_restrict" ]]; then
       [[ "$have" -ge 1 ]] 2>/dev/null && continue
@@ -32,7 +35,10 @@ audit_sysctl() {
   if [[ -n "$bad" ]]; then
     report_fail "SYS-001" "medium" "Parâmetros de kernel abaixo do recomendado" \
       "$bad" "SYS-001"
-  else
+  elif [[ -z "$unknown" ]]; then
     report_pass "SYS-001" "medium" "Parâmetros de kernel de rede endurecidos"
+  fi
+  if [[ -n "$unknown" ]]; then
+    report_skip "SYS-000" "Parâmetros de kernel não verificáveis" "$unknown"
   fi
 }

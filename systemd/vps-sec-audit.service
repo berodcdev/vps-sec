@@ -4,6 +4,6 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/opt/vps-sec/bin/vps-sec audit --quiet
+ExecStart=/opt/vps-sec/bin/vps-sec audit --scheduled
 Nice=10
 IOSchedulingClass=idle

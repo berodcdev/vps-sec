@@ -10,8 +10,12 @@ audit_network() {
   fi
 
   # NET-001: inventário (informativo).
-  local listening
-  listening="$(ss -tulnH 2>/dev/null | awk '{print $1, $5}' | sort -u | tr '\n' ';')"
+  local listening rows
+  if ! rows="$(ss -tulnH 2>/dev/null)"; then
+    report_skip "NET-000" "Consulta de sockets falhou — exposição não verificável"
+    return 0
+  fi
+  listening="$(printf '%s\n' "$rows" | awk '{print $1, $5}' | sort -u | tr '\n' ';')"
   report_info "NET-001" "Portas em escuta" "$listening"
 
   # NET-002: serviços sensíveis escutando em 0.0.0.0/:: (fora de containers).
@@ -26,11 +30,11 @@ audit_network() {
         exposed+="$port "
       fi
     fi
-  done < <(ss -tulnH 2>/dev/null | awk '{print $1, $5}')
+  done < <(printf '%s\n' "$rows" | awk '{print $1, $5}')
 
   if [[ -n "$exposed" ]]; then
     report_fail "NET-002" "high" "Serviço sensível escutando em todas as interfaces" \
-      "Portas expostas ao mundo: $exposed — prefira bind em 127.0.0.1" "NET-002"
+      "Portas expostas ao mundo: $exposed — prefira bind em 127.0.0.1"
   else
     report_pass "NET-002" "high" "Nenhum serviço sensível exposto em 0.0.0.0"
   fi

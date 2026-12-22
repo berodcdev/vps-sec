@@ -13,11 +13,30 @@ report_init() {
   : >"$REPORT_FINDINGS_FILE"
 }
 
+# Réplicas do mesmo serviço compartilham ID; preserve a evidência mais grave.
+_report_status_rank() {
+  case "$1" in FAIL) echo 5;; WARN) echo 4;; SKIPPED) echo 3;; INFO) echo 2;; *) echo 1;; esac
+}
+
 # report_add ID SEVERITY STATUS TITLE DETAIL [FIX_ID]
 # SEVERITY: critical|high|medium|low|info
 # STATUS:   PASS|FAIL|WARN|INFO|SKIPPED
 report_add() {
   local id="$1" sev="$2" status="$3" title="$4" detail="${5:-}" fix="${6:--}"
+  [[ -z "${REPORT_ID_SUFFIX:-}" ]] || id="$id@$(short_sha1 "$REPORT_ID_SUFFIX")"
+  if [[ "$id" == *@* ]]; then
+    local previous old_sev old_status new_rank old_rank tmp
+    previous="$(awk -F '\t' -v id="$id" '$1==id {print $2, $3; exit}' "$REPORT_FINDINGS_FILE")"
+    if [[ -n "$previous" ]]; then
+      read -r old_sev old_status <<<"$previous"
+      new_rank="$(_report_status_rank "$status")"; old_rank="$(_report_status_rank "$old_status")"
+      if (( new_rank < old_rank || (new_rank == old_rank && $(severity_rank "$sev") <= $(severity_rank "$old_sev")) )); then
+        return 0
+      fi
+      tmp="$(mktemp "${REPORT_FINDINGS_FILE}.XXXXXX")"
+      awk -F '\t' -v id="$id" '$1!=id' "$REPORT_FINDINGS_FILE" >"$tmp" && mv "$tmp" "$REPORT_FINDINGS_FILE"
+    fi
+  fi
   # Sanitiza tabs/newlines no conteúdo textual (input pode vir de logs).
   title="${title//$'\t'/ }"; title="${title//$'\n'/ }"
   detail="${detail//$'\t'/ }"; detail="${detail//$'\n'/ }"
@@ -114,7 +133,7 @@ report_render_text() {
       local col; col="$(_sev_color "$sev")"
       printf '%s%-10s %-9s %-9s %s%s\n' "$col" "$id" "$sev" "$status" "$title" "$C_RESET"
       [[ -n "$detail" && "$detail" != "-" ]] && printf '           %s└─ %s%s\n' "$C_DIM" "$detail" "$C_RESET"
-      [[ "$fix" != "-" ]] && printf '           %s   corrigir: vps-sec harden --only %s%s\n' "$C_DIM" "$id" "$C_RESET"
+      [[ "$fix" != "-" ]] && printf '           %s   corrigir: vps-sec harden --only %s%s\n' "$C_DIM" "$fix" "$C_RESET"
     done <"$REPORT_FINDINGS_FILE"
 
     printf '\n%s── Resumo ──%s\n' "$C_BOLD" "$C_RESET"
@@ -138,7 +157,7 @@ report_render_json() {
   while IFS=$'\t' read -r id sev status title detail fix; do
     [[ -z "$id" ]] && continue
     local action=""
-    [[ "$fix" != "-" ]] && action="vps-sec harden --only $id"
+    [[ "$fix" != "-" ]] && action="vps-sec harden --only $fix"
     findings_json="$(jq -c \
       --arg id "$id" --arg sev "$sev" --arg status "$status" \
       --arg title "$title" --arg detail "$detail" --arg fix "$fix" \

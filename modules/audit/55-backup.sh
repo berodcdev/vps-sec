@@ -8,18 +8,19 @@ audit_backup() {
   if [[ -n "${BACKUP_WATCH:-}" ]]; then
     local item path maxdays newest age now; now="$(epoch)"
     for item in $BACKUP_WATCH; do
+      local REPORT_ID_SUFFIX="$item"
       path="${item%:*}"; maxdays="${item##*:}"
       [[ "$maxdays" =~ ^[0-9]+$ ]] || { path="$item"; maxdays="${BACKUP_DEFAULT_MAX_AGE_DAYS:-2}"; }
       # Arquivo mais novo abaixo do caminho (glob expandido pelo shell).
       # shellcheck disable=SC2086
-      newest="$(find $path -type f -printf '%T@\n' 2>/dev/null | sort -rn | head -1)"
+      newest="$(find $path -type f -printf '%T@\n' 2>/dev/null | sort -rn | sed -n '1,1p')"
       newest="${newest%.*}"
       if [[ -z "$newest" ]]; then
         report_fail "BKP-001" "high" "Backup ausente: $path" \
           "Nenhum arquivo encontrado no caminho vigiado"
       else
         age=$(( (now - newest) / 86400 ))
-        if (( age > maxdays )); then
+        if (( now - newest > maxdays * 86400 )); then
           report_fail "BKP-001" "high" "Backup desatualizado: $path" \
             "Arquivo mais recente tem ${age}d (limite ${maxdays}d)"
         else

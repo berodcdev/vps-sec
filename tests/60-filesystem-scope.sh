@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Suíte: o audit de filesystem olha o HOST, não o interior das imagens.
 set -uo pipefail
+[[ -f /.dockerenv || -f /run/.containerenv ]] || { echo 'Execute via tests/run.sh no container descartável' >&2; exit 77; }
 # VPS_SEC_TEST_HEADER — rodar via tests/run.sh (que provê SRC e TESTROOT).
 : "${SRC:?defina SRC=<raiz do repo> ou rode via tests/run.sh}"
 : "${TESTROOT:?defina TESTROOT=<dir temporário> ou rode via tests/run.sh}"

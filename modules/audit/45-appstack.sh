@@ -37,7 +37,7 @@ _app_argsline() {
 
 # Imagem sem tag/digest sugere :latest?
 _app_is_latest() { # <image>
-  local img="$1"
+  local img="${1##*/}"
   [[ "$img" == *"@sha256:"* ]] && return 1          # pinado por digest = ok
   [[ "$img" == *":latest" || "$img" != *:* ]]       # :latest ou sem tag
 }
@@ -49,11 +49,18 @@ audit_appstack() {
     return 0
   fi
 
-  local cid meta img name hay
+  local cid meta img name hay proj svc swarmsvc
   while read -r cid; do
     [[ -z "$cid" ]] && continue
-    meta="$(docker inspect -f '{{.Config.Image}}|{{.Name}}' "$cid" 2>/dev/null)"
-    img="${meta%%|*}"; name="${meta##*|}"; name="${name#/}"
+    meta="$(docker inspect -f '{{.Config.Image}}|{{.Name}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.swarm.service.name"}}' "$cid" 2>/dev/null)" || continue
+    IFS='|' read -r img name proj svc swarmsvc <<<"$meta"
+    name="${name#/}"
+    local REPORT_ID_SUFFIX="$name"
+    if [[ -n "$svc" && "$svc" != "<no value>" ]]; then
+      REPORT_ID_SUFFIX="$proj/$svc"
+    elif [[ -n "$swarmsvc" && "$swarmsvc" != "<no value>" ]]; then
+      REPORT_ID_SUFFIX="$swarmsvc"
+    fi
     hay="$img $name"
     if   grep -qiE '(^|/)redis|redis:'          <<<"$hay"; then _app_redis     "$cid" "$name" "$img"
     elif grep -qiE 'postgres|postgis|timescale' <<<"$hay"; then _app_postgres  "$cid" "$name" "$img"
@@ -71,7 +78,8 @@ _app_redis() {
 
   # RDS-001: senha.
   local out has_pass="unknown"
-  out="$(docker exec "$cid" redis-cli CONFIG GET requirepass 2>&1)"
+  local rc=0
+  out="$(docker exec "$cid" redis-cli --raw CONFIG GET requirepass 2>&1)" || rc=$?
   if grep -qiE 'NOAUTH|authentication' <<<"$out"; then
     has_pass="yes"
   elif grep -qiE 'executable file not found|no such file|OCI runtime' <<<"$out"; then
@@ -82,7 +90,7 @@ _app_redis() {
     else
       has_pass="unknown"
     fi
-  else
+  elif [[ "$rc" == 0 && "${out%%$'\n'*}" == "requirepass" ]]; then
     # Saída normal: "requirepass" + valor (vazio = sem senha).
     local val; val="$(sed -n '2p' <<<"$out")"
     [[ -n "$val" ]] && has_pass="yes" || has_pass="no"
@@ -95,8 +103,8 @@ _app_redis() {
         "requirepass não definido${scope:+ (porta 6379 $scope)}. Defina REDIS_PASSWORD/--requirepass e mantenha na rede interna"
       ;;
     yes) report_pass "RDS-001" "high" "Redis com autenticação ($name)" ;;
-    *)   report_info "RDS-001" "Auth do Redis indeterminada ($name)" \
-           "redis-cli ausente e sem indício em args/env — verifique manualmente" ;;
+    *)   report_skip "RDS-001" "Auth do Redis indeterminada ($name)" \
+           "Consulta não confirmou autenticação (erro, ACL ou cli ausente); verifique manualmente" ;;
   esac
 
   # RDS-002: exposição da porta.
@@ -138,7 +146,9 @@ _app_postgres() {
     local val; val="$(grep -E '^POSTGRES_PASSWORD=' <<<"$env" | cut -d= -f2-)"
     if grep -qE '^POSTGRES_HOST_AUTH_METHOD=trust$' <<<"$env"; then
       : # já coberto por PG-001
-    elif [[ -z "$val" ]] || printf '%s\n' postgres password admin root 123456 changeme \
+    elif [[ -z "$val" ]]; then
+      report_skip "PG-002" "Senha Postgres não verificável pelo ambiente ($name)"
+    elif printf '%s\n' postgres password admin root 123456 changeme \
            | grep -qxiF "$val"; then
       report_warn "PG-002" "high" "Postgres com senha fraca/padrão ($name)" \
         "POSTGRES_PASSWORD é vazio ou trivial. Troque por segredo forte ou POSTGRES_PASSWORD_FILE"
@@ -214,16 +224,11 @@ _app_n8n() {
     report_pass "N8N-001" "medium" "n8n com N8N_ENCRYPTION_KEY fixo ($name)"
   else
     report_warn "N8N-001" "medium" "n8n sem N8N_ENCRYPTION_KEY no env ($name)" \
-      "n8n gera uma chave volátil; fixe N8N_ENCRYPTION_KEY e faça backup dela (senão perde credenciais em recreate)"
+      "A chave pode estar persistida no volume de dados. Verifique a persistência e inclua a chave no backup"
   fi
 
-  # N8N-002: autenticação.
-  if grep -qiE '^N8N_BASIC_AUTH_ACTIVE=true' <<<"$env"; then
-    report_pass "N8N-002" "medium" "n8n com basic auth ativo ($name)"
-  else
-    report_warn "N8N-002" "medium" "n8n sem basic auth explícito ($name)" \
-      "Confirme que há login (basic auth OU conta de owner). Atrás do Traefik ainda exige auth de app"
-  fi
+  # Ausência de basic auth legado não demonstra ausência de login de usuário.
+  report_skip "N8N-002" "Autenticação n8n exige verificação na aplicação ($name)"
 
   # N8N-003: cookie/protocolo.
   if grep -qiE '^N8N_SECURE_COOKIE=false' <<<"$env"; then

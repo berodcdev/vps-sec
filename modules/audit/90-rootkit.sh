@@ -50,7 +50,7 @@ audit_rootkit() {
 
   # RK-004: entradas suspeitas em rc.local.
   if [[ -s /etc/rc.local ]] && grep -qvE '^\s*(#|exit|$)' /etc/rc.local 2>/dev/null; then
-    local rc; rc="$(grep -vE '^\s*(#|exit 0|$)' /etc/rc.local 2>/dev/null | tr '\n' ';' | head -c 200)"
+    local rc; rc="$(grep -vE '^\s*(#|exit 0|$)' /etc/rc.local 2>/dev/null | tr '\n' ';' | cut -c1-200)"
     report_warn "RK-004" "medium" "/etc/rc.local contém comandos" \
       "Revise: $rc"
   fi

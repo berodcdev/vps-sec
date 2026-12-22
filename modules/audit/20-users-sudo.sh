@@ -43,7 +43,7 @@ audit_users_sudo() {
   done
   if [[ -n "$bad_perm" ]]; then
     report_fail "USR-005b" "medium" "Arquivo sudoers com permissão/dono inseguro" \
-      "$bad_perm" "USR-005"
+      "$bad_perm"
   fi
 
   # USR-004: entradas NOPASSWD:ALL (comum em cloud-init → WARN, não penaliza forte).
@@ -56,7 +56,7 @@ audit_users_sudo() {
   done
   if [[ -n "$nopass" ]]; then
     report_warn "USR-004" "medium" "Regra sudo NOPASSWD:ALL presente" \
-      "Em: $nopass — revise se é intencional (comum no usuário de cloud)" "USR-004"
+      "Em: $nopass — revise se é intencional (comum no usuário de cloud)"
   else
     report_pass "USR-004" "medium" "Sem NOPASSWD:ALL amplo"
   fi
@@ -71,7 +71,7 @@ audit_users_sudo() {
   done </etc/passwd
   if [[ -n "$sysshell" ]]; then
     report_warn "USR-006" "medium" "Conta(s) de sistema com shell interativo" \
-      "Considere shell nologin: $sysshell" "USR-006"
+      "Considere shell nologin: $sysshell"
   else
     report_pass "USR-006" "medium" "Contas de sistema sem shell interativo"
   fi

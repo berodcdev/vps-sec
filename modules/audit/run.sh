@@ -13,11 +13,12 @@ _audit_modules() {
 audit_main() {
   require_cmd jq
 
-  local as_json=0 quiet=0 only=""
+  local as_json=0 quiet=0 only="" scheduled=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --json)  as_json=1 ;;
       --quiet) quiet=1 ;;
+      --scheduled) quiet=1; scheduled=1 ;;
       --only)  only="$2"; shift ;;
       *) warn "audit: opção ignorada '$1'" ;;
     esac
@@ -52,6 +53,7 @@ audit_main() {
       C_BLUE='' C_MAGENTA='' C_CYAN=''; report_render_text ) \
       >"$txt_out" 2>/dev/null || true
     ln -sf "audit-$ts.json" "$VPS_SEC_LOG_DIR/audit-latest.json" 2>/dev/null || true
+    _audit_prune_reports
   fi
 
   # Alerta findings críticos/altos NOVOS (diff contra o audit anterior),
@@ -65,6 +67,11 @@ audit_main() {
     report_render_text
   fi
 
+  # Findings são resultados da auditoria; falhas de execução continuam não-zero.
+  if [[ "$scheduled" == 1 ]]; then
+    jq -e '(.findings|type)=="array" and (.score|type)=="number"' <<<"$json" >/dev/null || exit 3
+    exit 0
+  fi
   exit "$(report_exit_code)"
 }
 
@@ -113,4 +120,13 @@ _audit_alert_new_findings() {
       alert_send "audit_finding" "$sev" "$details_json" "$action" "audit:$id"
     fi
   done <<<"$cur_ids"
+}
+
+# Somente relatórios históricos gerados pelo agente, sem tocar no symlink latest.
+_audit_prune_reports() {
+  local days="${AUDIT_RETENTION_DAYS:-30}"
+  [[ "$days" =~ ^[1-9][0-9]*$ ]] || { warn "AUDIT_RETENTION_DAYS inválido — retenção ignorada"; return 0; }
+  find "$VPS_SEC_LOG_DIR" -maxdepth 1 -type f \
+    \( -name 'audit-[0-9]*.json' -o -name 'audit-[0-9]*.txt' \) \
+    -mmin "+$((days * 1440))" -delete 2>/dev/null || true
 }

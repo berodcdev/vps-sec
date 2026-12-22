@@ -47,7 +47,7 @@ audit_ssh() {
   local port; port="$(_sshv port)"
   if [[ "$port" == "22" ]]; then
     report_warn "SSH-004" "low" "SSH na porta padrão 22" \
-      "Mudar a porta reduz ruído de scanners (opcional)" "SSH-004"
+      "Mudar a porta reduz ruído de scanners (opcional)"
   else
     report_pass "SSH-004" "low" "SSH em porta não-padrão ($port)"
   fi

@@ -32,21 +32,27 @@ _fs_prune_args() {
 
 audit_filesystem() {
   # FS-003: /etc/shadow e /etc/passwd.
-  local sp; sp="$(stat -c '%a' /etc/shadow 2>/dev/null)"
-  if [[ -n "$sp" && "${sp: -1}" == "0" && "${sp: -2:1}" -le 4 ]]; then
-    report_pass "FS-003" "high" "/etc/shadow com permissão adequada ($sp)"
+  local sp owner group metadata
+  if ! metadata="$(stat -c '%a %u %G' /etc/shadow 2>/dev/null)"; then
+    report_skip "FS-003" "Metadados de /etc/shadow não verificáveis"
   else
-    report_fail "FS-003" "high" "/etc/shadow com permissão insegura ($sp)" \
-      "Deveria ser 640 root:shadow ou mais restrito" "FS-003"
+    read -r sp owner group <<<"$metadata"
+    if [[ "$owner" == 0 && "$sp" =~ ^[046][04]0$ ]] \
+        && [[ "${sp: -2:1}" == 0 || "$group" == shadow || "$group" == root ]]; then
+      report_pass "FS-003" "high" "/etc/shadow com permissão adequada ($sp)"
+    else
+      report_fail "FS-003" "high" "/etc/shadow com permissão/dono/grupo inseguro ($sp)" \
+        "Deveria ser 640 root:shadow ou mais restrito" "FS-003"
+    fi
   fi
 
   local -a prune
   mapfile -t prune < <(_fs_prune_args)
 
   # FS-001: arquivos world-writable do HOST (não de camadas de container).
-  local ww total
+  local ww total ww_failed=0
   ww="$(timeout 45 find / -xdev "${prune[@]}" \
-        -type f -perm -0002 -print 2>/dev/null)"
+        -type f -perm -0002 -print 2>/dev/null)" || ww_failed=1
   total="$(grep -c . <<<"$ww" || true)"
   if [[ "${total:-0}" -gt 0 ]]; then
     # Trunca a LISTA exibida, mas reporta o total real — antes, o `head -20`
@@ -54,25 +60,30 @@ audit_filesystem() {
     local shown; shown="$(head -20 <<<"$ww" | tr '\n' ' ')"
     local suffix=""; [[ "$total" -gt 20 ]] && suffix="(mostrando 20 de $total) "
     report_fail "FS-001" "high" "$total arquivo(s) graváveis por qualquer usuário" \
-      "${suffix}${shown}" "FS-001"
+      "${suffix}${shown}"
+  elif (( ww_failed )); then
+    report_skip "FS-001" "Varredura world-writable incompleta (erro ou timeout)"
   else
     report_pass "FS-001" "high" "Sem arquivos world-writable fora de áreas temporárias"
   fi
 
   # FS-002: SUID/SGID do HOST fora da whitelist.
-  local suid_extra="" n_extra=0
+  local suid_extra="" n_extra=0 suid_rows suid_failed=0
+  suid_rows="$(timeout 45 find / -xdev "${prune[@]}" \
+    -type f -perm -4000 -print 2>/dev/null)" || suid_failed=1
   local f
   while IFS= read -r f; do
     [[ -z "$f" ]] && continue
     grep -qwF "$f" <<<"$_SUID_WHITELIST" && continue
     n_extra=$((n_extra+1))
     [[ "$n_extra" -le 20 ]] && suid_extra+="$f "
-  done < <(timeout 45 find / -xdev "${prune[@]}" \
-           -type f -perm -4000 -print 2>/dev/null)
+  done <<<"$suid_rows"
   if [[ "$n_extra" -gt 0 ]]; then
     local sfx=""; [[ "$n_extra" -gt 20 ]] && sfx="(mostrando 20 de $n_extra) "
     report_warn "FS-002" "medium" "$n_extra binário(s) SUID fora do padrão" \
-      "Revise: ${sfx}${suid_extra}" "FS-002"
+      "Revise: ${sfx}${suid_extra}"
+  elif (( suid_failed )); then
+    report_skip "FS-002" "Varredura SUID incompleta (erro ou timeout)"
   else
     report_pass "FS-002" "medium" "Binários SUID conforme padrão do sistema"
   fi
