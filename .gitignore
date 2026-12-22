@@ -22,3 +22,6 @@ etc/config
 
 # Contexto interno para o agente — mantido só localmente
 /CLAUDE.md
+
+# Cache do runner Python de homologação
+__pycache__/

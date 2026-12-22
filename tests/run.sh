@@ -30,7 +30,7 @@ if command -v shellcheck >/dev/null 2>&1; then
   # Suítes: além dessas, ignora o que é inerente a um harness — mocks que
   # "nunca são invocados" (substituem funções reais e são chamados
   # indiretamente) e o A && B || C dos assertivos.
-  shellcheck -x -e SC1090,SC1091,SC2034,SC2155,SC2015,SC2059,SC2120,SC2317,SC2329 \
+  shellcheck -x -e SC1090,SC1091,SC2034,SC2155,SC2002,SC2015,SC2059,SC2120,SC2317,SC2329 \
     "$REPO"/tests/*.sh || ok_sc=0
   if [[ $ok_sc -eq 1 ]]; then green "shellcheck OK"; else red "shellcheck FALHOU"; exit 1; fi
 else
@@ -43,9 +43,13 @@ docker info >/dev/null 2>&1 || { red "o daemon do Docker não responde"; exit 1;
 bold "── suítes em $IMAGE ──"
 docker run --rm -v "$REPO":/src:ro -e "FILTER=$FILTER" "$IMAGE" bash -c '
   set -uo pipefail
-  apt-get update -qq >/dev/null 2>&1
-  apt-get install -y -qq jq iproute2 tzdata >/dev/null 2>&1
+  export LANG=C.UTF-8 LC_ALL=C.UTF-8
+  apt-get update -qq >/dev/null 2>&1 || exit 1
+  apt-get install -y -qq jq iproute2 tzdata shellcheck >/dev/null 2>&1 || exit 1
   cp -r /src /work && export SRC=/work
+  shellcheck -x -e SC1090,SC1091,SC2034,SC2155 /work/bin/vps-sec /work/install.sh /work/uninstall.sh /work/lib/*.sh /work/modules/*/*.sh || exit 1
+  shellcheck -x -e SC1090,SC1091,SC2034,SC2155,SC2002,SC2015,SC2059,SC2120,SC2317,SC2329 /work/tests/*.sh || exit 1
+  shellcheck -x -e SC1090,SC1091,SC2034,SC2155,SC2015 /work/tests/vm/*.sh || exit 1
   rc=0
   for t in /work/tests/[0-9]*.sh; do
     name="$(basename "$t")"
