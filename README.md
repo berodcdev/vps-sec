@@ -15,60 +15,59 @@ Três pilares:
 
 ---
 
-## Instalação rápida
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/berodcdev/vps-sec/main/install.sh \
-  | sudo bash -s -- --webhook-url "https://SEU-N8N/webhook/SEU-ID"
-```
-
-Um comando, idempotente (re-rodar = upgrade). Funciona em host Docker Compose ou
-Swarm. Detalhes, flags e a atualização automática logo abaixo.
-
----
-
 ## Instalação
 
-One-line (repositório público no GitHub) — troque `berodcdev/vps-sec`:
-
 ```bash
 curl -fsSL https://raw.githubusercontent.com/berodcdev/vps-sec/main/install.sh \
-  | sudo bash -s -- --webhook-url "https://SEU-N8N/webhook/SEU-ID"
+  | sudo bash -s -- --webhook-url "https://SEU-N8N/webhook/SEU-ID" \
+                    --webhook-secret "$(openssl rand -hex 32)"
 ```
 
-A URL do webhook é sempre fornecida no momento da instalação (nunca fica no código).
-Se você omitir `--webhook-url` e rodar num terminal interativo, o instalador pergunta.
+O instalador baixado só escolhe a **release assinada** do canal, confere a
+assinatura Ed25519 com a chave pública embutida nele e entrega a execução ao
+`install.sh` de dentro do pacote verificado. Pacote adulterado, assinatura
+ausente ou `VERSION` diferente da tag são recusados antes de qualquer mudança.
+Para fixar também o instalador inicial, baixe-o de uma tag
+(`.../vps-sec/v1.0.0/install.sh`) em vez de `main`.
 
-O `install.sh` detecta que roda via pipe e baixa o tarball do próprio repositório.
-Você pode fixar o repo/branch por flag (`--repo usuario/repo --branch main`) ou por
-variável de ambiente (`VPS_SEC_REPO`, `VPS_SEC_BRANCH`).
+| Opção | Efeito |
+|---|---|
+| `--webhook-url URL` | destino dos alertas (gravado em `/etc/vps-sec/config`, nunca no código) |
+| `--webhook-secret HEX` | segredo HMAC dos POSTs (ver [n8n](docs/N8N.md)) |
+| `--channel stable\|canary` | canal de atualização (padrão `stable`) |
+| `--version vX.Y.Z` | fixa uma release (`--allow-downgrade` para voltar) |
+| `--dev-branch BRANCH` | **sem assinatura**, só para desenvolvimento |
 
-A partir de um clone local (para desenvolvimento):
+Idempotente: re-rodar é upgrade e preserva config e baselines. A instalação
+prepara a árvore em `/opt/vps-sec-releases/`, promove o symlink `/opt/vps-sec`
+por rename e só aceita a release com os três workers do monitor e os timers de
+pé; senão restaura código, config, units e ativação anteriores. Ficam as 3
+árvores mais recentes. Nada de firewall é alterado na instalação.
+
+### Atualização e canais
+
+`vps-sec-update.timer` roda `vps-sec self-update` todo dia às 04:00 (com jitter).
+
+- **canary** recebe a release mais nova assim que é publicada (inclusive pre-release).
+- **stable** só aceita releases publicadas há **48 h** e que não são pre-release.
+
+A janela de 48 h é o rollout: um host canary roda a versão nova primeiro e,
+se algo der errado, a release é retirada (`gh release edit vX --prerelease`
+ou `gh release delete vX`) antes de chegar ao stable. Upgrade nunca rebaixa a
+versão por conta própria. Trocar de canal: `sudo vps-sec self-update --channel canary`.
+
+Instalações anteriores à 1.0 (que atualizavam a partir de `main`) migram
+sozinhas para o canal stable no próximo self-update.
+
+Publicar uma release (máquina do mantenedor, chave fora do repositório):
 
 ```bash
-git clone https://github.com/berodcdev/vps-sec.git
-sudo ./vps-sec/install.sh --webhook-url "https://..."
+scripts/release.sh v1.0.0            # gate 22.04+24.04, tag, assina e publica
+scripts/release.sh v1.1.0 --prerelease   # só canary
 ```
 
-O instalador é idempotente (re-rodar = upgrade). Ele instala em `/opt/vps-sec`, cria
-`/etc/vps-sec/config` (chmod 600), habilita os serviços systemd, cria os baselines,
-testa o webhook e roda a primeira auditoria.
-
-Para atualizar depois: `sudo vps-sec self-update`. O commit é resolvido uma vez e
-fixado no download do instalador e do pacote. Se já estiver instalado, não reinicia.
-A instalação prepara uma árvore em `/opt/vps-sec-releases/` e promove o symlink
-`/opt/vps-sec` por rename. Só aceita a release após verificar os dois workers e os
-timers. Dependências existentes não disparam operações apt. Se essa etapa falhar, restaura código, config, units e ativação anteriores.
-O layout antigo é migrado automaticamente e a árvore anterior permanece guardada.
-
-**Atualização automática:** o instalador habilita o timer `vps-sec-update.timer`,
-que roda `self-update` 1×/dia (04:00, com jitter). Ou seja, depois de instalado,
-cada host se atualiza sozinho a partir do repositório — corrigir algo passa a ser
-só publicar no `main`. Confira com `systemctl list-timers vps-sec-update.timer`.
-
-Requisitos: Ubuntu/Debian com systemd. Dependências (`jq`, `curl`, `logrotate`) são instaladas
-automaticamente. **Nada de firewall é instalado ou alterado na instalação** — UFW e
-fail2ban são apenas reportados pelo audit e aplicados via `harden`.
+Requisitos: Ubuntu 22.04/24.04 (Debian funciona, menos testado) com systemd.
+Dependências (`jq`, `curl`, `logrotate`, `openssl`) são instaladas se faltarem.
 
 ---
 
@@ -94,6 +93,8 @@ vps-sec baseline update       # atualizar os baselines (após mudanças legítim
 vps-sec attackers             # histórico de IPs que tentaram força bruta
 vps-sec attackers --json --top 50   # o mesmo em JSON, para automação
 vps-sec test-webhook          # enviar evento de teste ao n8n
+vps-sec self-update           # atualizar para a release assinada do canal
+vps-sec audit --only SSH      # auditoria parcial por ID ou prefixo
 vps-sec digest --now          # gerar/enviar o resumo diário
 ```
 
@@ -210,17 +211,20 @@ task do Swarm) **não** gera falso `container_down`/`new_docker_container`.
 
 ## Monitoramento e alertas
 
-O serviço `vps-sec-monitor` supervisiona dois loops (se qualquer um encerrar, o
-systemd reinicia o conjunto):
+O serviço `vps-sec-monitor` supervisiona três workers (se qualquer um
+encerrar, o systemd reinicia o conjunto):
 
-1. **journald em tempo real** (`journalctl -f --cursor-file`, sobrevive a rotação e
-   restart): login SSH, brute force (agregado por janela), novo usuário, falha de sudo.
-2. **state-scan** (a cada 60s): nova porta em escuta, novo container, UFW desativado,
-   integridade (sha256) de arquivos críticos.
+1. **journal** (`journalctl -f --cursor-file`, sobrevive a rotação e restart):
+   login SSH, brute force agregado, novo usuário, grupo privilegiado, UID 0, falha de sudo.
+2. **state-scan** (a cada 60 s): portas, containers, UFW, integridade e
+   permissões de arquivos críticos, código do próprio agente.
+3. **sender**: drena a fila de alertas com backoff exponencial e envia o
+   `heartbeat`. A detecção só enfileira — webhook lento nunca atrasa a leitura do log.
 
-**Anti-flood**: alertas repetidos da mesma chave são deduplicados por cooldown
-(15 min) e há um teto global por hora — ao estourar, um único `alert_storm` é enviado.
-Brute force nunca vira enxurrada: já é agregado em um alerta com a contagem.
+**Anti-flood**: repetição da mesma chave é deduplicada por cooldown (15 min).
+Há um teto por hora para info..medium (`GLOBAL_ALERT_CAP_HOUR`) e outro para
+high (`GLOBAL_ALERT_CAP_HOUR_HIGH`); critical nunca é cortado. Ao estourar uma
+faixa, sai um único `alert_storm`.
 
 **Uma novidade = um alerta.** Subiu um container, instalou o Tailscale, abriu uma
 porta? Você recebe **um** aviso e o monitor absorve a mudança no baseline — nada de
@@ -263,9 +267,9 @@ um bind na rede do Tailscale/Docker é **médio**, e loopback é **info** (não 
 default). Sockets dual-stack contam como um só — `0.0.0.0:8080` e `[::]:8080` são o
 mesmo serviço, não dois alertas.
 
-Se o webhook estiver fora do ar, os alertas vão para um **spool** em disco e são
-reenviados depois. O **digest diário** (08:00) também serve de **heartbeat**: se um host
-parar de enviá-lo, o n8n pode alertar que o host/agente caiu.
+Se o webhook estiver fora do ar, os alertas ficam na fila em disco (até 500,
+cortando primeiro a menor severidade) e saem quando ele voltar. O **digest
+diário** (08:00) resume as últimas 24 h; o sinal de vida é o `heartbeat`.
 
 ### Payload enviado ao webhook
 
@@ -275,6 +279,7 @@ parar de enviá-lo, o n8n pode alertar que o host/agente caiu.
   "event_type": "ssh_login_success",
   "severity": "info",
   "hostname": "vps-n8n-01",
+  "host_ip": "203.0.113.10",
   "timestamp": "2026-07-21T15:04:05Z",
   "agent_version": "0.1.0",
   "event_id": "abc123...",
@@ -284,24 +289,31 @@ parar de enviá-lo, o n8n pode alertar que o host/agente caiu.
 }
 ```
 
-`event_type` possíveis: `ssh_login_success`, `ssh_auth_burst`, `new_user`,
-`user_deleted`, `sudo_auth_failure`, `ssh_login_after_burst`, `file_integrity`, `new_listening_port`, `new_docker_container`,
-`container_down`, `container_unhealthy`, `container_restart_loop`,
-`ufw_disabled`, `audit_finding`, `harden_applied`, `harden_rollback`, `alert_storm`,
-`digest`, `agent_start`, `test`.
+O contrato completo está em [`docs/event.schema.json`](docs/event.schema.json)
+(JSON Schema; um teste garante que todo `event_type` emitido pelo código está
+nele). Tipos agrupados:
+
+- **acesso**: `ssh_login_success`, `ssh_login_after_burst`, `ssh_auth_burst`, `sudo_auth_failure`
+- **contas**: `new_user`, `user_deleted`, `user_group_added`, `user_uid_zero`
+- **estado do host**: `file_integrity`, `file_permissions`, `new_listening_port`, `ufw_disabled`
+- **containers**: `new_docker_container`, `container_down`, `container_unhealthy`,
+  `container_restart_loop`, `containers_all_down`, `docker_daemon_down`
+- **auditoria/hardening**: `audit_finding`, `audit_finding_resolved`, `harden_applied`, `harden_rollback`
+- **o próprio agente**: `heartbeat`, `agent_start`, `agent_stop`, `agent_uninstalled`,
+  `agent_tampered`, `alert_storm`, `digest`, `test`
 
 Os findings de aplicação (`RDS-*`, `PG-*`, `TRF-*`, `N8N-*`, `PTR-*`) e de backup
 (`BKP-*`) não têm event_type próprio: quando são `critical`/`high`, viajam dentro de
 `audit_finding.details.check_id`.
 
-### Sugestão de workflow no n8n
+### Workflow no n8n
 
-1. **Webhook** (POST) → recebe o JSON.
-2. **Switch** por `event_type` (ou **IF** por `severity`).
-3. Roteie: `critical`/`high` → notificação imediata (Telegram/Discord/email);
-   `digest` → uma mensagem-resumo por host; demais → log/planilha.
-4. **Heartbeat**: um workflow com **Schedule** diário que verifica se cada host
-   enviou o `digest` nas últimas ~26h; se faltar, alerta "host silencioso".
+Passo a passo, verificação do HMAC e o alarme de host silencioso: [docs/N8N.md](docs/N8N.md).
+
+1. **Webhook** (POST, com *Raw Body* ligado) → **verificar assinatura** → **Switch** por `event_type`.
+2. `critical`/`high` → notificação imediata; `digest` → resumo por host; `heartbeat` → só registra o último visto.
+3. **Host silencioso**: um Schedule a cada 5 min alerta todo host cujo último
+   `heartbeat` tem mais de `details.next_expected_within_seconds` (20 min no padrão).
 
 ---
 
@@ -331,16 +343,35 @@ O hardening já aplicado **não** é revertido pela desinstalação. Reverta ant
 
 ## Segurança do próprio agente
 
-- Config lida como root só se pertencer a root e não for gravável por outros.
-- URL do webhook enviada via stdin do `curl` (invisível em `ps`), nunca logada.
+- **Releases assinadas** (Ed25519), canal stable com janela de 48 h, sem downgrade.
+- **Config lido como dado**: só chaves conhecidas; `$(...)`/crase são recusados
+  e nada no arquivo é executado. Precisa pertencer a root e não ser gravável por outros.
+- **Webhook autenticado**: com `WEBHOOK_SECRET`, cada POST leva
+  `X-VpsSec-Timestamp` e `X-VpsSec-Signature: sha256=HMAC(segredo, "ts.corpo")`.
+  URL e segredo nunca aparecem no argv (`ps`).
+- **Silêncio vira alerta**: `heartbeat` a cada 10 min, `agent_stop` em parada
+  não planejada, `agent_uninstalled` e `agent_tampered` (o monitor confere o
+  manifesto SHA-256 da release instalada).
+- **Fila outbox**: detecção nunca espera a rede; payload recusado vai para
+  `spool/dead` sem travar o resto; no corte da fila sai primeiro a menor severidade.
+- **Tetos por faixa**: high tem orçamento próprio, critical nunca é cortado, e
+  novidade cortada pelo teto não entra no baseline (volta a alertar).
+- **systemd confinado**: `ProtectSystem=strict`, capacidades mínimas, filtro de
+  syscalls, famílias de endereço restritas e limites de memória; oneshots com prazo.
 - Linhas de log são tratadas como dados (sem `eval`); payloads montados com `jq --arg`.
-- Serviço systemd com `NoNewPrivileges`, `ProtectHome`, `PrivateTmp`.
 
+### Integridade
+
+Núcleo fixo (não configurável): `passwd`/`shadow`/`group`/`gshadow`, sudoers,
+sshd, PAM, `ld.so.preload`/`ld.so.conf*`, units em `/etc/systemd/system`
+(inclusive symlinks de `enable`), crons do sistema e de usuários, profile,
+regras do UFW, `authorized_keys` de todos os usuários e o próprio config. Além
+do conteúdo, dono e permissão: SUID/SGID novo ou escrita para outros é crítico.
+`INTEGRITY_WATCHLIST` só acrescenta caminhos.
 
 ## Validação e implantação
 
-O gate executa ShellCheck e 18 suítes de regressão em Ubuntu 22.04 e 24.04
-(353 verificações por versão). [Evidências e limites](docs/VALIDACAO.md).
+O gate executa ShellCheck e as suítes de regressão em Ubuntu 22.04 e 24.04. [Evidências e limites](docs/VALIDACAO.md).
 Em 23/10/2026, as duas versões também passaram pela homologação QEMU descrita
 abaixo, incluindo expiração real dos timers e upgrade.
 Para a homologação com SSH, UFW e systemd reais, execute:

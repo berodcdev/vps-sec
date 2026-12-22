@@ -1,0 +1,42 @@
+# Changelog
+
+Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões: [SemVer](https://semver.org/lang/pt-BR/).
+
+## [1.0.0] - 2026-12-22
+
+Primeira release assinada. Hosts com versões anteriores migram sozinhos para
+o canal stable no próximo `self-update`.
+
+### Segurança
+- Atualização só por release assinada (Ed25519), com canais `stable` (janela
+  de 48 h) e `canary`; sem downgrade automático; `VERSION` do pacote conferida.
+- Config lido como dado (sem `source`): só chaves conhecidas, `$(...)` recusado.
+- Webhook autenticado por HMAC-SHA256 (`WEBHOOK_SECRET`), sem segredo no argv.
+- Units systemd confinadas (`ProtectSystem=strict`, capacidades mínimas,
+  filtro de syscalls) e prazo em todas as oneshot.
+- fail2ban não libera mais RFC1918 inteira nem, por padrão, o IP da sessão.
+
+### Detecção
+- `heartbeat` a cada 10 min; `agent_stop`, `agent_uninstalled`, `agent_tampered`.
+- Núcleo fixo de integridade (grupos, PAM, `ld.so.preload`, units e symlinks
+  de enable, crons de usuário, profile, regras UFW, `authorized_keys` de todos).
+- Dono/modo de arquivos críticos (`file_permissions`; SUID novo é crítico).
+- `user_group_added` (sudo/docker/…) e `user_uid_zero` em tempo real.
+- Novidade cortada pelo teto de alertas não é absorvida no baseline.
+
+### Entrega de alertas
+- Fila outbox com worker dedicado e backoff; detecção não espera a rede.
+- Payload recusado vai para `spool/dead` sem travar a fila.
+- Corte da fila por severidade; tetos separados para high; critical sem teto.
+
+### Auditoria
+- `--only` por ID/prefixo, prazo por módulo, `coverage_pct`, evento
+  `audit_finding_resolved`.
+
+### Operação
+- Mantém as 3 últimas árvores em `/opt/vps-sec-releases`.
+- `docs/event.schema.json` (contrato do payload) e `docs/N8N.md`.
+- Actions do CI fixadas por SHA; homologação em VM também nas tags.
+
+## [0.6.1]
+Última versão publicada a partir de `main`, sem assinatura.

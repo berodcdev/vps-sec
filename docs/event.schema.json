@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/berodcdev/vps-sec/docs/event.schema.json",
+  "title": "Evento vps-sec (schema_version 1)",
+  "description": "Corpo do POST enviado ao webhook. Campos adicionais em details podem surgir em versões menores; remoções ou mudanças de tipo exigem schema_version 2.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "event_type",
+    "severity",
+    "hostname",
+    "timestamp",
+    "agent_version",
+    "event_id",
+    "details",
+    "suppressed_since_last"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "event_type": {
+      "enum": [
+        "agent_start",
+        "agent_stop",
+        "agent_tampered",
+        "agent_uninstalled",
+        "alert_storm",
+        "audit_finding",
+        "audit_finding_resolved",
+        "container_down",
+        "container_restart_loop",
+        "container_unhealthy",
+        "containers_all_down",
+        "digest",
+        "docker_daemon_down",
+        "file_integrity",
+        "file_permissions",
+        "harden_applied",
+        "harden_rollback",
+        "heartbeat",
+        "new_docker_container",
+        "new_listening_port",
+        "new_user",
+        "ssh_auth_burst",
+        "ssh_login_after_burst",
+        "ssh_login_success",
+        "sudo_auth_failure",
+        "test",
+        "ufw_disabled",
+        "user_deleted",
+        "user_group_added",
+        "user_uid_zero"
+      ]
+    },
+    "severity": {
+      "enum": [
+        "info",
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ]
+    },
+    "hostname": {
+      "type": "string",
+      "minLength": 1
+    },
+    "host_ip": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "agent_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "details": {
+      "type": "object"
+    },
+    "suggested_action": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "suppressed_since_last": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}
