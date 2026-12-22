@@ -206,8 +206,7 @@ load_config() {
     if [[ "${perms: -2:1}" =~ [2367] || "${perms: -1:1}" =~ [2367] ]]; then
       die "Config $cfg tem permissões inseguras ($perms). Corrija: chmod 600 $cfg"
     fi
-    # shellcheck disable=SC1090
-    . "$cfg"
+    config_parse "$cfg" || die "Config $cfg com sintaxe não suportada — veja os erros acima"
     CONFIG_LOADED=1
   else
     CONFIG_LOADED=0
@@ -239,6 +238,60 @@ load_config() {
          WEBHOOK_SECRET SCAN_INTERVAL INTEGRITY_WATCHLIST \
          CONTAINER_HEALTH_ENABLED CONTAINER_DOWN_ROUNDS RESTART_LOOP_DELTA BACKUP_WATCH \
          BACKUP_DEFAULT_MAX_AGE_DAYS MONITOR_AUTOLEARN DOCKER_DOWN_ROUNDS DOCKER_TIMEOUT
+}
+
+# Chaves aceitas no config: exatamente as que têm default.
+config_keys() {
+  declare -f config_defaults | sed -n 's/^[[:space:]]*\([A-Z_][A-Z0-9_]*\)=.*/\1/p' | sort -u
+}
+
+# Remove escapes de barra: "\\x" vira "x" (aspas, $, crase, &, ?, espaço...).
+_unescape() {
+  local in="$1" out="" i c
+  for ((i = 0; i < ${#in}; i++)); do
+    c="${in:i:1}"
+    if [[ "$c" == "\\" && $((i + 1)) -lt ${#in} ]]; then i=$((i + 1)); c="${in:i:1}"; fi
+    out+="$c"
+  done
+  printf '%s' "$out"
+}
+
+# Lê KEY=VALUE como DADO — o config nunca é executado. Antes ele era carregado
+# com `source`: qualquer $(...) numa linha rodava como root. Formatos aceitos
+# (os que o config.example e o instalador produzem):
+#   KEY="texto"   KEY='texto'   KEY=texto\&com\?escapes (printf %q)   export KEY=...
+# $(...) ou crase é recusado; $VAR é lido literalmente (com aviso).
+config_parse() {
+  local cfg="$1" line key val rest n=0 failed=0 known
+  known="$(config_keys)"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    if [[ ! "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      error "config linha $n: esperado CHAVE=valor"; failed=1; continue
+    fi
+    key="${BASH_REMATCH[2]}"; rest="${BASH_REMATCH[3]}"
+    if [[ "$rest" =~ ^\"(([^\"\\]|\\.)*)\"[[:space:]]*(#.*)?$ ]]; then
+      val="${BASH_REMATCH[1]}"
+      if [[ "$val" =~ (^|[^\\])(\$\(|\`) ]]; then
+        error "config linha $n ($key): substituição de comando não é permitida"; failed=1; continue
+      fi
+      [[ "$val" =~ (^|[^\\])\$[A-Za-z_{] ]] && warn "config linha $n ($key): variáveis não são expandidas; valor lido literalmente"
+      val="$(_unescape "$val")"
+    elif [[ "$rest" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then
+      val="${BASH_REMATCH[1]}"
+    elif [[ "$rest" =~ ^(([^[:space:]\"\'\\#$\`]|\\.)*)[[:space:]]*(#.*)?$ ]]; then
+      val="$(_unescape "${BASH_REMATCH[1]}")"
+    else
+      error "config linha $n ($key): valor em formato não suportado (use KEY=\"valor\")"; failed=1; continue
+    fi
+    if ! grep -qxF -- "$key" <<<"$known"; then
+      warn "config linha $n: chave desconhecida '$key' ignorada"; continue
+    fi
+    printf -v "$key" '%s' "$val"
+  done <"$cfg"
+  return "$failed"
 }
 
 # Valide antes de usar valores em sleep, jq --argjson ou aritmética Bash.
@@ -288,7 +341,8 @@ severity_rank() {
 # ── Utilidades ──────────────────────────────────────────────────────────────
 now_utc()      { date -u +%Y-%m-%dT%H:%M:%SZ; }
 now_ts()       { date -u +%Y%m%dT%H%M%SZ; }
-epoch()        { date +%s; }
+# Sem `date`: o journal-watch chama isto em toda linha de log.
+epoch()        { printf '%s' "$EPOCHSECONDS"; }
 
 # ── Datas legíveis (para humanos) ───────────────────────────────────────────
 # Os campos ISO-8601 UTC do payload são o contrato de dados: não-ambíguos,

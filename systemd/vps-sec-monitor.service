@@ -8,17 +8,41 @@ Type=simple
 ExecStart=/opt/vps-sec/bin/vps-sec monitor run
 Restart=always
 RestartSec=5
-# Roda como root (necessário para /etc/shadow, sshd config, docker.sock),
-# mas confinado ao mínimo.
-NoNewPrivileges=yes
-ProtectHome=read-only
-PrivateTmp=yes
-ProtectKernelTunables=no
-ProtectControlGroups=yes
-RestrictSUIDSGID=yes
-# journald como fonte de eventos.
+# O alerta agent_stop precisa de alguns segundos para sair antes do SIGKILL.
+TimeoutStopSec=20
 StandardOutput=journal
 StandardError=journal
+
+# Roda como root (lê /etc/shadow, homes, docker.sock, iptables), mas só com o
+# necessário. Escrita restrita ao estado e aos logs do próprio agente.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vps-sec /var/log/vps-sec /run
+# /run: iptables (via ufw status) precisa do /run/xtables.lock para consultar regras.
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# docker.sock/fail2ban/systemd (unix), webhook (inet), ss/iptables (netlink).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Ler arquivos de outros usuários (homes, crontabs), ver donos de sockets
+# (ss -p) e consultar o firewall (ufw status → iptables).
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_SYS_PTRACE CAP_NET_ADMIN CAP_NET_RAW
+MemoryMax=256M
+TasksMax=256
 
 [Install]
 WantedBy=multi-user.target

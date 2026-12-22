@@ -95,4 +95,17 @@ SENT=""; _burst_emit window 1785270748 1785274362 18 $'1.1.1.1 18\n'
 chk "jail caída → critical" "$(field 3)" "critical"
 chk "explica a jail"        "$(printf '%s' "$SENT" | grep -c 'jail sshd NÃO está ativa')" "1"
 
+echo "== gravação em lote =="
+: >"$_ATTACKERS"
+ATTACKERS_RETENTION_DAYS=365
+attackers_record_batch $'10.0.0.1 5\n10.0.0.2 7\n' "$(epoch)" $'10.0.0.2\n'
+attackers_record_batch $'10.0.0.1 3\n10.0.0.3 1\n' "$(( $(epoch) + 60 ))" ''
+chk "lote soma tentativas do mesmo IP" "$(awk -F'\t' '$1=="10.0.0.1"{print $4}' "$_ATTACKERS")" "8"
+chk "lote preserva first_seen"          "$(awk -F'\t' '$1=="10.0.0.1"{print ($2 < $3)}' "$_ATTACKERS")" "1"
+chk "lote conta ban"                    "$(awk -F'\t' '$1=="10.0.0.2"{print $5}' "$_ATTACKERS")" "1"
+chk "lote cria IP novo"                 "$(grep -c '^10.0.0.3' "$_ATTACKERS")" "1"
+printf '9.9.9.1\t1\t1\t50\t0\n' >>"$_ATTACKERS"
+attackers_record_batch $'10.0.0.1 1\n' "$(epoch)" ''
+chk "lote aplica retenção"              "$(grep -c '^9.9.9.1' "$_ATTACKERS")" "0"
+
 echo; [[ $fail -eq 0 ]] && echo "TODOS OS TESTES PASSARAM" || echo "HOUVE FALHAS"; exit $fail

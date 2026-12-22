@@ -1,5 +1,5 @@
 [Unit]
-Description=vps-sec — auto-atualização a partir do repositório
+Description=vps-sec — atualização para a release assinada do canal
 After=network-online.target
 Wants=network-online.target
 
@@ -8,3 +8,7 @@ Type=oneshot
 ExecStart=/opt/vps-sec/bin/vps-sec self-update
 Nice=10
 IOSchedulingClass=idle
+# O instalador escreve em /opt, /etc e units do systemd e pode chamar apt:
+# não dá para confinar o sistema de arquivos. A confiança vem da assinatura
+# da release; aqui limitamos o tempo.
+TimeoutStartSec=20min

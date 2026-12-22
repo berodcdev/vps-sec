@@ -1,8 +1,27 @@
 [Unit]
-Description=vps-sec — resumo diário (digest / heartbeat)
+Description=vps-sec — resumo diário (digest)
 After=network-online.target
 
 [Service]
 Type=oneshot
 ExecStart=/opt/vps-sec/bin/vps-sec digest --now
 Nice=10
+TimeoutStartSec=10min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vps-sec /var/log/vps-sec
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+MemoryMax=256M

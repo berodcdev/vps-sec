@@ -66,8 +66,9 @@ _line_epoch() {
 
 _handle_log_line() {
   local line="$1"
-  local ev_ts; ev_ts="$(_line_epoch "$line")"
-  local now; now="$(epoch)"
+  # Caminho quente (uma vez por linha de log): sem subshell quando há prefixo.
+  local ev_ts now; now="$(epoch)"
+  if [[ "$line" =~ ^([0-9]{9,})(\.[0-9]+)?[[:space:]] ]]; then ev_ts="${BASH_REMATCH[1]}"; else ev_ts="$now"; fi
   local grace="${BURST_REPLAY_GRACE:-600}"
   # Evento mais velho que a folga = backlog reprocessado, não atividade "agora".
   if (( now - ev_ts > grace )); then _line_is_realtime=0; else _line_is_realtime=1; fi
@@ -331,13 +332,8 @@ _burst_emit() {
       fail2ban:{status:$f2b, currently_banned:$bn, banned_from_this_window:$bw}}')"
 
   # Histórico permanente dos atacantes (independe da janela de 24h em memória).
-  while IFS= read -r ip; do
-    [[ -z "$ip" ]] && continue
-    local n="${ip#* }"; ip="${ip%% *}"
-    local was_banned=0; grep -qxF "$ip" <<<"$banned_list" && was_banned=1
-    attackers_record "$ip" "$n" "$to" "$was_banned"
-  done <<<"$pairs"
-  attackers_prune
+  # Uma única passada no arquivo para a janela inteira, já com a poda.
+  attackers_record_batch "$pairs" "$to" "$banned_list"
 
   # Backlog e janela são chaves de dedup distintas: o resumo do replay não pode
   # engolir o alerta da atividade em tempo real que vem logo depois.

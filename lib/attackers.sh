@@ -33,6 +33,36 @@ attackers_record() {
   ' "$_ATTACKERS" >"$_ATTACKERS.tmp" 2>/dev/null && mv "$_ATTACKERS.tmp" "$_ATTACKERS"
 }
 
+# attackers_record_batch <pairs "ip n" por linha> <last_seen_epoch> <banidos, um por linha>
+# Mescla a janela inteira numa passada e aplica a retenção. Antes era uma
+# reescrita completa do TSV por IP: com milhares de IPs no histórico e
+# centenas por janela, isso virava milhões de linhas processadas por hora.
+attackers_record_batch() {
+  local pairs="$1" ts="$2" banned="${3:-}"
+  [[ -n "$pairs" ]] || return 0
+  install -d -m 700 "$(dirname "$_ATTACKERS")" 2>/dev/null || true
+  touch "$_ATTACKERS" 2>/dev/null || return 0
+  local days="${ATTACKERS_RETENTION_DAYS:-365}" cutoff
+  cutoff=$(( $(epoch) - days * 86400 ))
+  awk -F'\t' -v OFS='\t' -v ts="$ts" -v c="$cutoff" -v pairs="$pairs" -v banned="$banned" '
+    BEGIN {
+      n = split(pairs, pl, "\n")
+      for (i = 1; i <= n; i++) { split(pl[i], f, " "); if (f[1] != "") add[f[1]] += f[2] + 0 }
+      m = split(banned, bl, "\n")
+      for (i = 1; i <= m; i++) if (bl[i] != "") ban[bl[i]] = 1
+    }
+    NF >= 5 {
+      if ($1 in add) {
+        first = ($2 < ts && $2 > 0) ? $2 : ts
+        $3 = (ts > $3) ? ts : $3; $2 = first; $4 += add[$1]; $5 += ($1 in ban) ? 1 : 0
+        delete add[$1]
+      }
+      if ($3 >= c) print
+    }
+    END { for (ip in add) print ip, ts, ts, add[ip], (ip in ban) ? 1 : 0 }
+  ' "$_ATTACKERS" >"$_ATTACKERS.tmp" 2>/dev/null && mv "$_ATTACKERS.tmp" "$_ATTACKERS"
+}
+
 # Marca que um IP já conhecido foi banido (incrementa o contador).
 attackers_mark_banned() {
   local ip="$1"

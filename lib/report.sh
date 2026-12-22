@@ -151,23 +151,16 @@ report_render_json() {
   report_compute
   local version; version="$(cat "$VPS_SEC_PREFIX/VERSION" 2>/dev/null || echo "0.1.0")"
 
-  # Monta o array de findings linha a linha com jq --arg (dados como dados).
-  local findings_json="[]"
-  local id sev status title detail fix
-  while IFS=$'\t' read -r id sev status title detail fix; do
-    [[ -z "$id" ]] && continue
-    local action=""
-    [[ "$fix" != "-" ]] && action="vps-sec harden --only $fix"
-    findings_json="$(jq -c \
-      --arg id "$id" --arg sev "$sev" --arg status "$status" \
-      --arg title "$title" --arg detail "$detail" --arg fix "$fix" \
-      --arg action "$action" \
-      '. + [{id:$id, severity:$sev, status:$status, title:$title,
-             detail:(if $detail=="-" then null else $detail end),
-             fix_id:(if $fix=="-" then null else $fix end),
-             suggested_action:(if $action=="" then null else $action end)}]' \
-      <<<"$findings_json")"
-  done <"$REPORT_FINDINGS_FILE"
+  # Uma passada de jq sobre o TSV inteiro (antes: um jq por finding, O(n²)).
+  # Cada campo é dado — o jq nunca interpreta o conteúdo.
+  local findings_json
+  findings_json="$(jq -R -s '
+    split("\n") | map(select(length > 0) | split("\t")
+      | {id:.[0], severity:.[1], status:.[2], title:.[3],
+         detail:(if .[4] == "-" or .[4] == null then null else .[4] end),
+         fix_id:(if .[5] == "-" or .[5] == null then null else .[5] end)}
+      | .suggested_action = (if .fix_id == null then null else "vps-sec harden --only \(.fix_id)" end))
+  ' <"$REPORT_FINDINGS_FILE")" || findings_json="[]"
 
   jq -n \
     --arg tool "vps-sec" --arg version "$version" \
