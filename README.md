@@ -38,6 +38,7 @@ Para fixar também o instalador inicial, baixe-o de uma tag
 | Opção | Efeito |
 |---|---|
 | `--telegram-token T` `--telegram-chat ID` | alertas no Telegram (gravados em `/etc/vps-sec/config`) |
+| `--node-name NOME` | nome do host nos alertas (padrão: IP) |
 | `--heartbeat-url URL` | ping periódico a um "dead-man's switch" (healthchecks.io, Uptime Kuma) |
 | `--webhook-url URL` `--webhook-secret HEX` | opcional: evento JSON integral, assinado com HMAC |
 | `--channel stable\|canary` | canal de atualização (padrão `stable`) |

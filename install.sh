@@ -95,6 +95,7 @@ WEBHOOK_SECRET="${VPS_SEC_WEBHOOK_SECRET:-}"
 TELEGRAM_TOKEN="${VPS_SEC_TELEGRAM_TOKEN:-}"
 TELEGRAM_CHAT="${VPS_SEC_TELEGRAM_CHAT:-}"
 HEARTBEAT_URL="${VPS_SEC_HEARTBEAT_URL:-}"
+NODE_NAME_SET="${VPS_SEC_NODE_NAME:-}"
 CHANNEL="${VPS_SEC_CHANNEL:-}"
 PIN_VERSION=""
 DEV_BRANCH=""
@@ -112,6 +113,8 @@ while [[ $# -gt 0 ]]; do
     --telegram-token=*) TELEGRAM_TOKEN="${1#*=}" ;;
     --telegram-chat) need_arg "$1" $# "${2:-}"; TELEGRAM_CHAT="$2"; shift ;;
     --telegram-chat=*) TELEGRAM_CHAT="${1#*=}" ;;
+    --node-name) need_arg "$1" $# "${2:-}"; NODE_NAME_SET="$2"; shift ;;
+    --node-name=*) NODE_NAME_SET="${1#*=}" ;;
     --heartbeat-url) need_arg "$1" $# "${2:-}"; HEARTBEAT_URL="$2"; shift ;;
     --heartbeat-url=*) HEARTBEAT_URL="${1#*=}" ;;
     --repo) need_arg "$1" $# "${2:-}"; REPO_FLAG="$2"; shift ;;
@@ -146,6 +149,7 @@ case "$CHANNEL" in stable|canary) : ;; *) die "Canal inválido: $CHANNEL (use st
 [[ -z "$WEBHOOK_SECRET" || "$WEBHOOK_SECRET" =~ ^([0-9a-fA-F]{2}){16,64}$ ]] || die "--webhook-secret deve ser hex com 32 a 128 caracteres (openssl rand -hex 32)"
 [[ -z "$TELEGRAM_TOKEN" || "$TELEGRAM_TOKEN" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{30,}$ ]] || die "--telegram-token inválido (formato 123456789:AA..., do @BotFather)"
 [[ -z "$TELEGRAM_CHAT" || "$TELEGRAM_CHAT" =~ ^(-?[0-9]{1,20}|@[A-Za-z0-9_]{5,})$ ]] || die "--telegram-chat inválido (id numérico ou @canal)"
+[[ -z "$NODE_NAME_SET" || "$NODE_NAME_SET" =~ ^[A-Za-z0-9._-]{1,63}$ ]] || die "--node-name aceita letras, números, ponto, hífen e _ (até 63)"
 [[ -z "$HEARTBEAT_URL" || "$HEARTBEAT_URL" =~ ^https?://[^[:space:]\"]+$ ]] || die "--heartbeat-url deve ser uma URL HTTP(S)"
 [[ "$STABLE_DELAY_HOURS" =~ ^[0-9]+$ ]] || die "VPS_SEC_STABLE_DELAY_HOURS inválido"
 [[ -z "$DEV_BRANCH" || "$DEV_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || die "Branch inválida: $DEV_BRANCH"
@@ -279,7 +283,7 @@ elif (( REMOTE )); then
   trap - EXIT
   VPS_SEC_STAGE_TMP="$stage" VPS_SEC_RELEASE_TAG="$tag" VPS_SEC_CHANNEL="$CHANNEL" \
     VPS_SEC_WEBHOOK_URL="$WEBHOOK_URL" VPS_SEC_WEBHOOK_SECRET="$WEBHOOK_SECRET" VPS_SEC_REPO="$GITHUB_REPO" \
-    VPS_SEC_TELEGRAM_TOKEN="$TELEGRAM_TOKEN" VPS_SEC_TELEGRAM_CHAT="$TELEGRAM_CHAT" VPS_SEC_HEARTBEAT_URL="$HEARTBEAT_URL" \
+    VPS_SEC_TELEGRAM_TOKEN="$TELEGRAM_TOKEN" VPS_SEC_TELEGRAM_CHAT="$TELEGRAM_CHAT" VPS_SEC_HEARTBEAT_URL="$HEARTBEAT_URL" VPS_SEC_NODE_NAME="$NODE_NAME_SET" \
     exec bash "$stage/src/install.sh"
 else
   msg "Instalando a partir do pacote local: $LOCAL_DIR"
@@ -396,6 +400,7 @@ fi
 if [[ -n "$WEBHOOK_SECRET" ]]; then write_config_key WEBHOOK_SECRET "$WEBHOOK_SECRET"; msg "WEBHOOK_SECRET atualizado (POSTs assinados com HMAC)."; fi
 if [[ -n "$TELEGRAM_TOKEN" ]]; then write_config_key TELEGRAM_BOT_TOKEN "$TELEGRAM_TOKEN"; msg "TELEGRAM_BOT_TOKEN atualizado."; fi
 if [[ -n "$TELEGRAM_CHAT" ]]; then write_config_key TELEGRAM_CHAT_ID "$TELEGRAM_CHAT"; msg "TELEGRAM_CHAT_ID atualizado."; fi
+if [[ -n "$NODE_NAME_SET" ]]; then write_config_key NODE_NAME "$NODE_NAME_SET"; msg "NODE_NAME=$NODE_NAME_SET."; fi
 if [[ -n "$HEARTBEAT_URL" ]]; then write_config_key HEARTBEAT_URL "$HEARTBEAT_URL"; msg "HEARTBEAT_URL atualizada."; fi
 chown root:root "$CONFIG"; chmod 600 "$CONFIG"
 
