@@ -187,9 +187,12 @@ case "$stage" in
     install -d /etc/systemd/system/vps-sec-monitor.service.d
     printf '[Service]\nEnvironment=VPS_SEC_TELEGRAM_API=http://127.0.0.1:18080\n' >/etc/systemd/system/vps-sec-monitor.service.d/tg-test.conf
     systemctl daemon-reload
-    : >"$log"
     vps-sec baseline update >/dev/null
+    # O processo antigo (ainda sem o segredo) avisa a própria parada sem
+    # assinatura; só o que vem depois do reinício conta.
     systemctl restart vps-sec-monitor
+    sleep 3
+    : >"$log"
     wait_event() { # <filtro jq> <segundos>
       local i
       for ((i=0; i<$2; i++)); do
