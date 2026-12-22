@@ -1,6 +1,6 @@
 # vps-sec
 
-Toolkit de segurança para VPS Ubuntu (22.04/24.04), em Bash puro + `jq` + `curl` + systemd.
+Toolkit de segurança para VPS Ubuntu (22.04/24.04/26.04), em Bash puro + `jq` + `curl` + systemd.
 Faz **auditoria**, **hardening guiado** e **monitoramento em tempo real**, com alertas
 direto no celular pelo **Telegram** — força bruta no SSH, container que caiu, porta nova,
 firewall desligado, conta com poder de root, arquivo crítico alterado — sem nenhum
@@ -73,7 +73,7 @@ scripts/release.sh v1.0.0            # gate 22.04+24.04, tag, assina e publica
 scripts/release.sh v1.1.0 --prerelease   # só canary
 ```
 
-Requisitos: Ubuntu 22.04/24.04 (Debian funciona, menos testado) com systemd.
+Requisitos: Ubuntu 22.04/24.04/26.04 (Debian funciona, menos testado) com systemd.
 Dependências (`jq`, `curl`, `logrotate`, `openssl`) são instaladas se faltarem.
 
 ---
@@ -382,7 +382,7 @@ abaixo, incluindo expiração real dos timers e upgrade.
 Para a homologação com SSH, UFW e systemd reais, execute:
 
 ```bash
-python3 tests/vm/run.py --release 22.04
+python3 tests/vm/run.py --release 22.04   # também 24.04 e 26.04
 python3 tests/vm/run.py --release 24.04
 ```
 
