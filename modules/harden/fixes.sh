@@ -7,7 +7,7 @@
 #   RISKY — pode trancar o acesso (SSH/UFW); exige confirmação digitando
 #           CONFIRMO e nunca é aplicado só com --yes.
 
-SSH_DROPIN="/etc/ssh/sshd_config.d/99-vps-sec.conf"
+SSH_DROPIN="/etc/ssh/sshd_config.d/00-vps-sec.conf"
 SYSCTL_DROPIN="/etc/sysctl.d/99-vps-sec.conf"
 
 # Tabela: check_id → "classe:função:descrição"
@@ -24,7 +24,7 @@ FS-003|SAFE|fix_shadow_perms|Corrige permissões de /etc/shadow
 DKR-004|SAFE|fix_docker_sock|Corrige permissões do docker.sock
 DKR-005|SAFE|fix_daemon_json|Adiciona limites de log ao daemon.json
 USR-001|SAFE|fix_lock_empty|Trava contas com senha vazia
-SSH-001|RISKY|fix_ssh_root|Desabilita login de root por SSH
+SSH-001|RISKY|fix_ssh_root|Restringe login de root a chaves públicas
 SSH-003|RISKY|fix_ssh_password|Desabilita autenticação por senha no SSH
 FW-001|RISKY|fix_ufw_enable|Habilita o UFW (liberando a porta SSH antes)
 FW-002|RISKY|fix_ufw_default|Define política default de entrada como deny
@@ -39,12 +39,26 @@ harden_main() {
       --dry-run)     dry=1 ;;
       --yes)         assume_yes=1 ;;
       --allow-risky) allow_risky=1 ;;
-      --only)        only="$2"; shift ;;
+      --only)        [[ -n "${2:-}" ]] || die "--only exige um ID"; only="$2"; shift ;;
       --confirm-ssh) harden_confirm_ssh; return $? ;;
-      *) warn "harden: opção ignorada '$1'" ;;
+      --confirm-firewall) harden_confirm_firewall; return $? ;;
+      *) die "harden: opção desconhecida '$1'" ;;
     esac
     shift
   done
+
+  if [[ -n "$only" ]]; then
+    local requested known
+    known="$(_fix_table | cut -d'|' -f1)"
+    for requested in ${only//,/ }; do
+      grep -qxF "$requested" <<<"$known" || die "Correção desconhecida: $requested"
+    done
+  fi
+
+  ensure_dirs
+  local harden_lock
+  exec {harden_lock}>"$VPS_SEC_STATE/harden.lock"
+  flock -n "$harden_lock" || die "Outro hardening está em execução"
 
   # Descobre o que está falhando rodando o audit em JSON.
   log "Rodando auditoria para identificar correções aplicáveis..."
@@ -52,6 +66,7 @@ harden_main() {
   . "$VPS_SEC_MODULES/audit/run.sh"
   local audit_json
   audit_json="$( _harden_capture_audit )"
+  jq -e '(.findings | type) == "array"' <<<"$audit_json" >/dev/null || die "Auditoria inválida — hardening abortado"
 
   local failed_ids
   failed_ids="$(jq -r '.findings[] | select(.status=="FAIL" or .status=="WARN") | .id' <<<"$audit_json" 2>/dev/null | sort -u)"
@@ -61,7 +76,10 @@ harden_main() {
     only="${only//,/ }"
   fi
 
-  backup_start_session
+  if [[ "$dry" != "1" && ( -f "$VPS_SEC_STATE/ssh-harden-pending" || -f "$VPS_SEC_STATE/ufw-harden-pending" ) ]]; then
+    die "Há mudança de rede pendente. Confirme SSH/firewall ou aguarde o rollback."
+  fi
+  [[ "$dry" == "1" ]] || backup_start_session
   local applied=() skipped=() refused=()
 
   local id class fn desc
@@ -108,6 +126,7 @@ harden_main() {
   fi
 
   _harden_report applied skipped refused "$dry"
+  [[ ${#refused[@]} -eq 0 ]]
 }
 
 # Captura o JSON do audit sem que o exit code (2 p/ crítico) mate o harden.
@@ -141,25 +160,27 @@ _harden_confirm_risky() {
 # trancar do lado de fora testando a própria configuração.
 _f2b_ignoreip() {
   local base="127.0.0.1/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10"
-  local here="${SSH_CLIENT%% *}"
-  [[ -z "$here" ]] && here="${SSH_CONNECTION%% *}"
-  [[ "$here" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && base="$base $here"
+  local here="${SSH_CLIENT:-}"; here="${here%% *}"
+  [[ -z "$here" ]] && { here="${SSH_CONNECTION:-}"; here="${here%% *}"; }
+  if [[ "$here" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || ( "$here" == *:* && "$here" =~ ^[0-9a-fA-F:]+$ ) ]]; then
+    base="$base $here"
+  fi
   printf '%s' "$base"
 }
 
 fix_fail2ban() {
+  backup_fail2ban || return 1
   DEBIAN_FRONTEND=noninteractive apt-get install -y fail2ban >/dev/null 2>&1 || return 1
   # GOTCHA: o Ubuntu 24.04 não instala mais o rsyslog, então /var/log/auth.log
   # não existe. Com o backend padrão (auto→file) a jail sshd sobe "ativa" mas
   # lê um arquivo inexistente e nunca bane nada — falha silenciosa, o pior tipo.
   # backend=systemd lê o journald e funciona em 22.04 e 24.04; precisa do
   # binding python3-systemd.
-  DEBIAN_FRONTEND=noninteractive apt-get install -y python3-systemd >/dev/null 2>&1 || \
-    warn "python3-systemd não instalou — o backend systemd pode não funcionar"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y python3-systemd >/dev/null 2>&1 || return 1
 
   local ignore; ignore="$(_f2b_ignoreip)"
-  backup_file /etc/fail2ban/jail.d/vps-sec.conf
-  cat >/etc/fail2ban/jail.d/vps-sec.conf <<EOF
+  backup_file /etc/fail2ban/jail.d/vps-sec.conf || return 1
+  cat >/etc/fail2ban/jail.d/vps-sec.conf <<EOF || return 1
 # Gerado por vps-sec. Editar aqui é seguro (não é sobrescrito sem backup).
 [DEFAULT]
 backend = systemd
@@ -172,8 +193,8 @@ bantime = 1h
 findtime = 10m
 maxretry = 5
 EOF
-  systemctl enable fail2ban >/dev/null 2>&1
-  systemctl restart fail2ban >/dev/null 2>&1
+  systemctl enable fail2ban >/dev/null 2>&1 || return 1
+  systemctl restart fail2ban >/dev/null 2>&1 || return 1
 
   # Validação real: "ativo" não basta — a jail sshd precisa existir e responder.
   local state; state="$(_f2b_verify)"
@@ -207,8 +228,8 @@ _f2b_verify() {
 
 fix_unattended() {
   DEBIAN_FRONTEND=noninteractive apt-get install -y unattended-upgrades >/dev/null 2>&1 || return 1
-  backup_file /etc/apt/apt.conf.d/20auto-upgrades
-  cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+  backup_file /etc/apt/apt.conf.d/20auto-upgrades || return 1
+  cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF' || return 1
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 EOF
@@ -217,10 +238,14 @@ EOF
 }
 
 fix_sysctl() {
-  backup_file "$SYSCTL_DROPIN"
-  cat >"$SYSCTL_DROPIN" <<'EOF'
+  backup_sysctl net.ipv4.conf.all.rp_filter net.ipv4.conf.all.accept_redirects \
+    net.ipv4.conf.all.send_redirects net.ipv4.conf.all.accept_source_route \
+    net.ipv4.tcp_syncookies net.ipv4.icmp_echo_ignore_broadcasts \
+    kernel.kptr_restrict fs.protected_symlinks fs.protected_hardlinks || return 1
+  backup_file "$SYSCTL_DROPIN" || return 1
+  cat >"$SYSCTL_DROPIN" <<'EOF' || return 1
 # vps-sec — endurecimento de rede/kernel (não altera ip_forward por causa do Docker)
-net.ipv4.conf.all.rp_filter = 1
+net.ipv4.conf.all.rp_filter = 2
 net.ipv4.conf.all.accept_redirects = 0
 net.ipv4.conf.all.send_redirects = 0
 net.ipv4.conf.all.accept_source_route = 0
@@ -230,14 +255,14 @@ kernel.kptr_restrict = 1
 fs.protected_symlinks = 1
 fs.protected_hardlinks = 1
 EOF
-  sysctl -p "$SYSCTL_DROPIN" >/dev/null 2>&1
+  sysctl -p "$SYSCTL_DROPIN" >/dev/null 2>&1 || return 1
   backup_record_cmd "aplicou sysctl endurecido"
   ok "parâmetros de kernel aplicados"
 }
 
 fix_ssh_dropin() {
-  backup_file "$SSH_DROPIN"
-  install -d -m 755 /etc/ssh/sshd_config.d
+  backup_file "$SSH_DROPIN" || return 1
+  install -d -m 755 /etc/ssh/sshd_config.d || return 1
   # Merge idempotente: reescreve o bloco básico do drop-in preservando linhas RISKY já presentes.
   {
     echo "# vps-sec — endurecimento leve do SSH (seguro)"
@@ -247,10 +272,13 @@ fix_ssh_dropin() {
     echo "X11Forwarding no"
     # Preserva diretivas RISKY já aplicadas por nós (root/senha), se existirem.
     grep -E '^(PermitRootLogin|PasswordAuthentication|Port) ' "$SSH_DROPIN" 2>/dev/null || true
-  } >"$SSH_DROPIN.tmp"
-  mv "$SSH_DROPIN.tmp" "$SSH_DROPIN"
+  } >"$SSH_DROPIN.tmp" || return 1
+  mv "$SSH_DROPIN.tmp" "$SSH_DROPIN" || return 1
   if sshd -t 2>/dev/null; then
-    systemctl reload "${SSH_UNIT:-ssh}" 2>/dev/null || true
+    if ! systemctl reload "${SSH_UNIT:-ssh}"; then
+      _rollback_apply "$BACKUP_SESSION_DIR" || return 1
+      return 1
+    fi
     backup_record_cmd "endureceu SSH via drop-in (leve)"
     ok "SSH endurecido (mudanças seguras, sessão preservada)"
   else
@@ -266,35 +294,43 @@ fix_ssh_key_perms() {
     [[ "$uid" -ge 1000 || "$user" == "root" ]] || continue
     ak="$home/.ssh/authorized_keys"
     [[ -f "$ak" ]] || continue
-    chmod 600 "$ak" 2>/dev/null
-    chmod 700 "$home/.ssh" 2>/dev/null
-    chown "$user" "$ak" "$home/.ssh" 2>/dev/null || true
+    backup_metadata "$ak" && backup_metadata "$home/.ssh" || return 1
+    chmod 600 "$ak" 2>/dev/null || return 1
+    chmod 700 "$home/.ssh" 2>/dev/null || return 1
+    chown "$user" "$ak" "$home/.ssh" 2>/dev/null || return 1
   done </etc/passwd
   backup_record_cmd "corrigiu permissões de authorized_keys"
   ok "permissões de authorized_keys corrigidas"
 }
 
 fix_shadow_perms() {
-  backup_file /etc/shadow
-  chown root:shadow /etc/shadow 2>/dev/null || chown root:root /etc/shadow
-  chmod 640 /etc/shadow
+  backup_file /etc/shadow || return 1
+  chown root:shadow /etc/shadow 2>/dev/null || chown root:root /etc/shadow || return 1
+  chmod 640 /etc/shadow || return 1
   backup_record_cmd "corrigiu permissões de /etc/shadow"
   ok "/etc/shadow com permissão 640"
 }
 
 fix_docker_sock() {
   [[ -S /var/run/docker.sock ]] || return 0
-  chmod 660 /var/run/docker.sock
-  chown root:docker /var/run/docker.sock 2>/dev/null || true
+  backup_metadata /var/run/docker.sock || return 1
+  chmod 660 /var/run/docker.sock || return 1
+  chown root:docker /var/run/docker.sock 2>/dev/null || return 1
   backup_record_cmd "corrigiu permissões do docker.sock"
   ok "docker.sock com permissão 660 root:docker"
 }
 
 fix_daemon_json() {
+  docker_alive || { error "Docker indisponível — estado Swarm não verificável, configuração preservada"; return 1; }
   local dj=/etc/docker/daemon.json
-  install -d -m 755 /etc/docker
-  backup_file "$dj"
-  local base='{}'; [[ -f "$dj" ]] && base="$(cat "$dj")"
+  install -d -m 755 /etc/docker || return 1
+  backup_file "$dj" || return 1
+  local base='{}'
+  if [[ -f "$dj" ]]; then base="$(cat "$dj")" || return 1; fi
+  jq -e 'type == "object"' <<<"$base" >/dev/null || { error "daemon.json não é um objeto válido"; return 1; }
+  local driver
+  driver="$(jq -r '."log-driver" // "json-file"' <<<"$base")"
+  case "$driver" in json-file|local) : ;; *) error "Driver de log $driver exige política própria — preservado"; return 1 ;; esac
 
   # GOTCHA GRAVE: `live-restore` é INCOMPATÍVEL com o swarm mode — o dockerd
   # recusa iniciar ("live-restore daemon configuration is incompatible with
@@ -313,9 +349,10 @@ fix_daemon_json() {
     fi
   fi
 
-  jq ". + $patch" <<<"$base" >"$dj.tmp" 2>/dev/null \
+  patch="$(jq --arg driver "$driver" '."log-driver"=$driver' <<<"$patch")"
+  jq ". * $patch" <<<"$base" >"$dj.tmp" 2>/dev/null \
     || { error "daemon.json inválido — abortando"; rm -f "$dj.tmp"; return 1; }
-  mv "$dj.tmp" "$dj"
+  mv "$dj.tmp" "$dj" || return 1
   log "$note"
   warn "daemon.json atualizado — requer 'systemctl restart docker' para valer"
   backup_record_cmd "ajustou daemon.json ($note; restart do docker pendente)"
@@ -323,9 +360,13 @@ fix_daemon_json() {
 }
 
 fix_lock_empty() {
+  backup_file /etc/shadow || return 1
   local user
   while IFS=: read -r user pass _; do
-    [[ -z "$pass" ]] && { passwd -l "$user" >/dev/null 2>&1 && log "conta travada: $user"; }
+    if [[ -z "$pass" ]]; then
+      passwd -l "$user" >/dev/null 2>&1 || return 1
+      log "conta travada: $user"
+    fi
   done </etc/shadow
   backup_record_cmd "travou contas com senha vazia"
   ok "contas com senha vazia travadas"
@@ -339,13 +380,13 @@ fix_ssh_password() { _ssh_risky_change "PasswordAuthentication" "no" "PasswordAu
 # backup → sshd -t → agenda rollback em 5min → reload → instrui a testar.
 _ssh_risky_change() {
   local directive="$1" value="$2" label="$3"
-  backup_file "$SSH_DROPIN"
-  install -d -m 755 /etc/ssh/sshd_config.d
+  backup_file "$SSH_DROPIN" || return 1
+  install -d -m 755 /etc/ssh/sshd_config.d || return 1
   touch "$SSH_DROPIN"
   # Remove a diretiva antiga e adiciona a nova.
   grep -vE "^${directive} " "$SSH_DROPIN" >"$SSH_DROPIN.tmp" 2>/dev/null || true
   echo "$directive $value" >>"$SSH_DROPIN.tmp"
-  mv "$SSH_DROPIN.tmp" "$SSH_DROPIN"
+  mv "$SSH_DROPIN.tmp" "$SSH_DROPIN" || return 1
 
   if ! sshd -t 2>/dev/null; then
     error "sshd -t falhou — revertendo"
@@ -353,16 +394,41 @@ _ssh_risky_change() {
     return 1
   fi
 
-  # Garante que a porta SSH esteja liberada no UFW (evita lockout combinado).
-  _ensure_ssh_port_allowed
+
+  # OpenSSH usa o primeiro valor encontrado: sintaxe válida não comprova aplicação.
+  local effective effective_config
+  if ! effective_config="$(sshd -T 2>/dev/null)"; then
+    _rollback_apply "$BACKUP_SESSION_DIR" || return 1
+    return 1
+  fi
+  effective="$(awk -v key="${directive,,}" '$1==key{print $2; exit}' <<<"$effective_config")"
+  # OpenSSH normaliza a opção equivalente para "without-password" no dump.
+  if [[ "${directive,,}" == permitrootlogin && "$value" == prohibit-password && "$effective" == without-password ]]; then
+    effective=prohibit-password
+  fi
+  if [[ "$effective" != "$value" ]]; then
+    error "$directive não ficou efetivo (outra diretiva tem precedência) — revertendo"
+    _rollback_apply "$BACKUP_SESSION_DIR" || return 1
+    return 1
+  fi
 
   # Agenda rollback automático em 5 min (cancelável por --confirm-ssh).
   echo "$BACKUP_SESSION_DIR" >"$VPS_SEC_STATE/ssh-harden-pending"
-  systemd-run --unit=vps-sec-ssh-rollback --on-active=5min \
-    "$VPS_SEC_PREFIX/bin/vps-sec" _rollback-pending >/dev/null 2>&1 || \
-    warn "não foi possível agendar rollback automático (systemd-run indisponível)"
-
-  systemctl reload "${SSH_UNIT:-ssh}" 2>/dev/null || true
+  # Uma segunda diretiva da mesma sessão usa o timer já armado.
+  if ! systemctl is-active --quiet vps-sec-ssh-rollback.timer 2>/dev/null; then
+    if ! systemd-run --collect --unit=vps-sec-ssh-rollback --on-active=5min --timer-property=AccuracySec=1s \
+      "$VPS_SEC_PREFIX/bin/vps-sec" _rollback-pending >/dev/null 2>&1; then
+      error "Rollback automático indisponível — mudança abortada"
+      _rollback_apply "$BACKUP_SESSION_DIR"
+      rm -f "$VPS_SEC_STATE/ssh-harden-pending"
+      return 1
+    fi
+  fi
+  if ! systemctl reload "${SSH_UNIT:-ssh}" 2>/dev/null; then
+    error "Reload SSH falhou — revertendo"
+    rollback_pending_ssh
+    return 1
+  fi
   backup_record_cmd "aplicou $label (aguardando confirmação)"
 
   printf '\n%s╔══════════════════════════════════════════════════════════════╗%s\n' "$C_YELLOW$C_BOLD" "$C_RESET" >&2
@@ -378,32 +444,70 @@ _ssh_risky_change() {
 
 _ensure_ssh_port_allowed() {
   [[ "${HAS_UFW:-0}" == "1" ]] || return 0
-  local port
-  port="$(sshd -T 2>/dev/null | awk 'tolower($1)=="port"{print $2; exit}')"
-  [[ -z "$port" ]] && port="22"
-  # Porta da conexão atual, se disponível.
+  local cfg ports port cur
+  cfg="$(sshd -T 2>/dev/null)" || { error "Não foi possível descobrir portas SSH — abortando UFW"; return 1; }
+  ports="$(awk 'tolower($1)=="port"{print $2}' <<<"$cfg")"
+  [[ -n "$ports" ]] || { error "Nenhuma porta SSH confirmada — abortando UFW"; return 1; }
   if [[ -n "${SSH_CONNECTION:-}" ]]; then
-    local cur; cur="$(awk '{print $4}' <<<"$SSH_CONNECTION")"
-    [[ -n "$cur" ]] && ufw allow "$cur/tcp" >/dev/null 2>&1 || true
+    cur="$(awk '{print $4}' <<<"$SSH_CONNECTION")"
+    ports+=$'\n'"$cur"
   fi
-  ufw allow "$port/tcp" >/dev/null 2>&1 || true
-  log "porta SSH $port liberada no UFW"
+  while IFS= read -r port; do
+    [[ "$port" =~ ^[0-9]+$ && "$port" -gt 0 && "$port" -le 65535 ]] || return 1
+    ufw allow "$port/tcp" >/dev/null 2>&1 || return 1
+  done <<<"$ports"
+  log "Portas SSH confirmadas e liberadas no UFW"
+}
+
+# Proteção armada antes de tocar em regras/políticas.
+_ufw_prepare() {
+  backup_ufw || return 1
+  local pending="$VPS_SEC_STATE/ufw-harden-pending"
+  printf '%s\n' "$BACKUP_SESSION_DIR" >"$pending" || return 1
+  if ! systemctl is-active --quiet vps-sec-ufw-rollback.timer; then
+    if ! systemd-run --collect --unit=vps-sec-ufw-rollback --on-active=5min --timer-property=AccuracySec=1s \
+      "$VPS_SEC_PREFIX/bin/vps-sec" _rollback-ufw-pending; then
+      rm -f "$pending"
+      error "Não foi possível armar rollback do firewall — abortando"
+      return 1
+    fi
+  fi
 }
 
 fix_ufw_enable() {
-  [[ "${HAS_UFW:-0}" == "1" ]] || { DEBIAN_FRONTEND=noninteractive apt-get install -y ufw >/dev/null 2>&1; HAS_UFW=1; }
-  _ensure_ssh_port_allowed
-  ufw --force enable >/dev/null 2>&1
-  touch "$VPS_SEC_STATE/baseline/ufw-was-active" 2>/dev/null || true
-  backup_record_cmd "habilitou o UFW (porta SSH liberada)"
-  ok "UFW habilitado (porta SSH garantida)"
+  if [[ "${HAS_UFW:-0}" != "1" ]]; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y ufw >/dev/null 2>&1 || return 1
+    HAS_UFW=1
+  fi
+  _ufw_prepare || return 1
+  if ! _ensure_ssh_port_allowed || ! ufw --force enable; then
+    rollback_pending_ufw || return 1
+    return 1
+  fi
+  touch "$VPS_SEC_STATE/baseline/ufw-was-active"
+  backup_record_cmd "habilitou UFW (confirmação pendente, rollback em 5 min)"
+  warn "Teste uma NOVA conexão SSH e rode: vps-sec harden --confirm-firewall (prazo: 5 minutos)"
 }
 
 fix_ufw_default() {
-  ufw default deny incoming >/dev/null 2>&1
-  ufw default allow outgoing >/dev/null 2>&1
-  backup_record_cmd "definiu default deny incoming / allow outgoing"
-  ok "política default do UFW: deny incoming"
+  _ufw_prepare || return 1
+  if ! _ensure_ssh_port_allowed || ! ufw default deny incoming || ! ufw default allow outgoing; then
+    rollback_pending_ufw || return 1
+    return 1
+  fi
+  backup_record_cmd "default deny incoming / allow outgoing (confirmação pendente)"
+  warn "Teste uma NOVA conexão SSH e rode: vps-sec harden --confirm-firewall (prazo: 5 minutos)"
+}
+
+harden_confirm_firewall() {
+  local pending="$VPS_SEC_STATE/ufw-harden-pending"
+  [[ -f "$pending" ]] || { log "Nenhuma mudança de firewall pendente"; return 0; }
+  systemctl stop vps-sec-ufw-rollback.timer || return 1
+  if systemctl is-active --quiet vps-sec-ufw-rollback.service; then
+    error "Rollback do firewall já está em execução"; return 1
+  fi
+  rm -f "$pending"
+  ok "Mudança de firewall confirmada"
 }
 
 # ── Confirmação de SSH (cancela o rollback pendente) ────────────────────────
@@ -413,7 +517,10 @@ harden_confirm_ssh() {
     warn "Nenhuma mudança de SSH pendente de confirmação."
     return 0
   fi
-  systemctl stop vps-sec-ssh-rollback.timer 2>/dev/null || true
+  systemctl stop vps-sec-ssh-rollback.timer 2>/dev/null || return 1
+  if systemctl is-active --quiet vps-sec-ssh-rollback.service; then
+    error "Rollback SSH já está em execução"; return 1
+  fi
   systemctl reset-failed vps-sec-ssh-rollback.service 2>/dev/null || true
   rm -f "$pending"
   ok "Mudança de SSH confirmada. Reversão automática cancelada."
