@@ -2,22 +2,42 @@
 # Formato: KEY="value" (shell). Este arquivo é lido como root; deve ser
 # chmod 600 e pertencer a root, senão o vps-sec se recusa a carregá-lo.
 
-# ── Webhook do n8n (obrigatório para alertas) ───────────────────────────────
-# URL para onde os alertas JSON são enviados via POST.
-WEBHOOK_URL=""
+# ── Telegram (canal principal de alertas) ───────────────────────────────────
+# 1. No Telegram, fale com @BotFather → /newbot → copie o token.
+# 2. Mande /start ao seu bot (ou adicione-o a um grupo e mande uma mensagem).
+# 3. Descubra o chat id:  sudo vps-sec telegram-chats <token>
+# 4. Teste:               sudo vps-sec test-alert
+# O mesmo bot e o mesmo chat servem para todas as VPS.
+TELEGRAM_BOT_TOKEN=""
+TELEGRAM_CHAT_ID=""
+# O que chega ao Telegram: info|low|medium|high|critical (resumo diário e
+# teste chegam sempre).
+TELEGRAM_MIN_SEVERITY="low"
+# A partir de qual severidade o celular toca; abaixo disso chega sem som.
+TELEGRAM_NOTIFY_SEVERITY="high"
 
-# Segredo HMAC compartilhado com o n8n (hex). Com ele, cada POST leva
-# X-VpsSec-Timestamp e X-VpsSec-Signature: sha256=HMAC(segredo, "ts.corpo").
+# ── Host silencioso (dead-man's switch) ─────────────────────────────────────
+# Um alerta não chega se o host caiu ou se alguém derrubou o agente. Para
+# isso, o monitor "pinga" HEARTBEAT_URL a cada HEARTBEAT_INTERVAL; um serviço
+# externo avisa (inclusive no Telegram) quando os pings param. Ex.:
+#   healthchecks.io (grátis): https://hc-ping.com/<uuid>  — período 10 min, tolerância 10 min
+#   Uptime Kuma (monitor "Push"): https://kuma.exemplo/api/push/<token>?status=up
+HEARTBEAT_URL=""
+# Intervalo (segundos). 0 desliga.
+HEARTBEAT_INTERVAL=600
+
+# ── Webhook genérico (opcional) ─────────────────────────────────────────────
+# Recebe o evento JSON integral (contrato: docs/event.schema.json) via POST,
+# para integrar com SIEM, Slack, automações etc. Pode coexistir com o Telegram.
+WEBHOOK_URL=""
+# Segredo HMAC (hex). Cada POST leva X-VpsSec-Timestamp e
+# X-VpsSec-Signature: sha256=HMAC(segredo, "ts.corpo").
 # Gere com: openssl rand -hex 32. Vazio = sem assinatura.
 WEBHOOK_SECRET=""
 
-# Sinal de vida (segundos). O n8n deve alertar "host silencioso" quando dois
-# heartbeats seguidos faltarem. 0 desliga (não recomendado).
-HEARTBEAT_INTERVAL=600
-
 # Nome amigável do host nos alertas (campo "hostname" do payload).
 # Vazio = usa o IP primário do servidor (melhor que o hostname padrão do
-# provedor, ex.: "srv1359..."). Defina um nome se preferir, ex.: "vps-n8n-01".
+# provedor, ex.: "srv1359..."). Defina um nome se preferir, ex.: "vps-app-01".
 # O IP também vai sempre no campo "host_ip" do payload, independente disto.
 NODE_NAME=""
 

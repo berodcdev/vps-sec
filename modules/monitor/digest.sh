@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# modules/monitor/digest.sh — resumo diário enviado ao webhook.
-# Também funciona como heartbeat: se um host para de mandar digest, o n8n sabe.
+# modules/monitor/digest.sh — resumo diário (Telegram silencioso e/ou webhook).
+# Também é um sinal de vida diário: host que não manda resumo merece atenção.
 
 digest_main() {
   [[ "${DIGEST_ENABLED:-yes}" == "yes" ]] || return 0
@@ -60,8 +60,7 @@ _digest_build_and_send() {
 
   # Tamanho do spool.
   local spool dead
-  spool="$(find "$VPS_SEC_STATE/spool" -maxdepth 1 -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
-  dead="$(find "$VPS_SEC_STATE/spool/dead" -maxdepth 1 -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
+  read -r spool dead < <(alert_spool_counts)
 
   # Reincidentes do histórico permanente (não só das 24h) + estado do fail2ban.
   local repeat_offenders="[]" attackers_total=0 f2b_status="absent" f2b_banned=0

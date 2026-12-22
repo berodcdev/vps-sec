@@ -24,8 +24,10 @@ monitor_status() {
   else
     warn "serviço: inativo"
   fi
-  local spool; spool="$(find "$VPS_SEC_STATE/spool" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
-  echo "alertas em spool: ${spool:-0}"
+  local spool dead
+  read -r spool dead < <(alert_spool_counts)
+  echo "canais: $(_alert_sinks | paste -sd, - | sed 's/^$/nenhum/')${HEARTBEAT_URL:+ + heartbeat externo}"
+  echo "alertas na fila: ${spool:-0}   recusados: ${dead:-0}"
   if [[ -f "$VPS_SEC_LOG_DIR/monitor.log" ]]; then
     echo "últimos eventos:"
     tail -n 8 "$VPS_SEC_LOG_DIR/monitor.log" 2>/dev/null | sed 's/^/  /'
@@ -76,7 +78,7 @@ monitor_run() {
 # parada vira evento, exceto quando é esperada:
 #   - upgrade/uninstall: o instalador grava $VPS_SEC_STATE/expected-stop antes
 #     (o uninstall manda o próprio agent_uninstalled);
-#   - desligamento do host: sai como low, para o n8n distinguir de sabotagem.
+#   - desligamento do host: sai como low, para distinguir de sabotagem.
 _monitor_on_term() {
   trap - TERM INT
   kill "${_MONITOR_PIDS[@]}" 2>/dev/null || true
@@ -100,7 +102,7 @@ _monitor_on_term() {
   _alert_payload agent_stop "$sev" "$details" "$action" "agent_stop:$reason" || exit 0
   # Uma tentativa curta (o systemd espera); sem rede, fica na fila para o
   # próximo start entregar.
-  _alert_post_once "$ALERT_PAYLOAD" || _alert_spool_write "$ALERT_PAYLOAD" "$ALERT_LAST_EVENT_ID" "$sev" || true
+  _alert_deliver_now "$ALERT_PAYLOAD" "$ALERT_LAST_EVENT_ID" "$sev" agent_stop || true
   log_file "agent_stop reason=$reason" "$VPS_SEC_LOG_DIR/monitor.log"
   exit 0
 }

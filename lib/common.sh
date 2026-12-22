@@ -171,9 +171,19 @@ config_defaults() {
   GLOBAL_ALERT_CAP_HOUR=30
   # Orçamento próprio para severidade high; critical nunca é cortado.
   GLOBAL_ALERT_CAP_HOUR_HIGH=60
-  # Sinal de vida ao webhook (s). 0 desliga. O n8n alerta após 2 ausências.
+  # Telegram: canal principal de notificação (bot do @BotFather + chat id).
+  TELEGRAM_BOT_TOKEN=""
+  TELEGRAM_CHAT_ID=""
+  # O que chega ao Telegram, e a partir de que severidade o celular toca
+  # (abaixo disso a mensagem chega sem som).
+  TELEGRAM_MIN_SEVERITY="low"
+  TELEGRAM_NOTIFY_SEVERITY="high"
+  # Sinal de vida (s). 0 desliga. Vai ao webhook (evento heartbeat) e/ou a
+  # HEARTBEAT_URL — um "dead-man's switch" externo (healthchecks.io, Uptime
+  # Kuma push) que avisa quando o host fica em silêncio.
   HEARTBEAT_INTERVAL=600
-  # Segredo HMAC (hex, 32–128 caracteres). Vazio = POST sem assinatura.
+  HEARTBEAT_URL=""
+  # Segredo HMAC do webhook genérico (hex, 32–128). Vazio = POST sem assinatura.
   WEBHOOK_SECRET=""
   SCAN_INTERVAL=60
   # Caminhos EXTRAS de integridade (o núcleo fixo está em lib/baseline.sh).
@@ -245,6 +255,7 @@ load_config() {
          REPORT_TIMEZONE REPORT_TZ_LABEL ATTACKERS_RETENTION_DAYS \
          ALERT_COOLDOWN GLOBAL_ALERT_CAP_HOUR GLOBAL_ALERT_CAP_HOUR_HIGH HEARTBEAT_INTERVAL \
          WEBHOOK_SECRET SCAN_INTERVAL INTEGRITY_WATCHLIST \
+         TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TELEGRAM_MIN_SEVERITY TELEGRAM_NOTIFY_SEVERITY HEARTBEAT_URL \
          CONTAINER_HEALTH_ENABLED CONTAINER_DOWN_ROUNDS RESTART_LOOP_DELTA BACKUP_WATCH \
          BACKUP_DEFAULT_MAX_AGE_DAYS MONITOR_AUTOLEARN DOCKER_DOWN_ROUNDS DOCKER_TIMEOUT \
          AUDIT_MODULE_TIMEOUT F2B_IGNOREIP F2B_IGNORE_CURRENT_IP
@@ -325,7 +336,21 @@ config_validate() {
   for key in DIGEST_ENABLED SSH_ALERT_ON_SUCCESS MONITOR_AUTOLEARN CONTAINER_HEALTH_ENABLED F2B_IGNORE_CURRENT_IP; do
     case "${!key}" in yes|no) : ;; *) error "$key deve ser yes ou no"; failed=1 ;; esac
   done
-  case "$ALERT_MIN_SEVERITY" in info|low|medium|high|critical) : ;; *) error "ALERT_MIN_SEVERITY inválida"; failed=1 ;; esac
+  for key in ALERT_MIN_SEVERITY TELEGRAM_MIN_SEVERITY TELEGRAM_NOTIFY_SEVERITY; do
+    case "${!key}" in info|low|medium|high|critical) : ;; *) error "$key inválida (info|low|medium|high|critical)"; failed=1 ;; esac
+  done
+  if [[ -n "$TELEGRAM_BOT_TOKEN$TELEGRAM_CHAT_ID" ]]; then
+    if [[ ! "$TELEGRAM_BOT_TOKEN" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{30,}$ ]]; then
+      error "TELEGRAM_BOT_TOKEN inválido (formato 123456789:AA..., do @BotFather)"; failed=1
+    fi
+    if [[ ! "$TELEGRAM_CHAT_ID" =~ ^(-?[0-9]{1,20}|@[A-Za-z0-9_]{5,})$ ]]; then
+      error "TELEGRAM_CHAT_ID inválido (número, ex.: -1001234567890, ou @canal). Descubra com: vps-sec telegram-chats"; failed=1
+    fi
+  fi
+  if [[ -n "$HEARTBEAT_URL" ]]; then
+    case "$HEARTBEAT_URL" in https://?*|http://?*) : ;; *) error "HEARTBEAT_URL deve usar HTTP(S)"; failed=1 ;; esac
+    if [[ "$HEARTBEAT_URL" == *[$'\n\r"\\']* ]]; then error "HEARTBEAT_URL contém caractere inválido"; failed=1; fi
+  fi
   if [[ -n "$WEBHOOK_URL" ]]; then
     case "$WEBHOOK_URL" in http://?*|https://?*) : ;; *) error "WEBHOOK_URL deve usar HTTP(S)"; failed=1 ;; esac
     if [[ "$WEBHOOK_URL" == *[$'\n\r']* ]]; then error "WEBHOOK_URL contém quebra de linha"; failed=1; fi
@@ -334,6 +359,11 @@ config_validate() {
     error "WEBHOOK_SECRET deve ser hex com 32 a 128 caracteres (gere com: openssl rand -hex 32)"; failed=1
   fi
   (( failed == 0 ))
+}
+
+# Algum canal de alerta configurado? (Telegram e/ou webhook.)
+alert_channels_configured() {
+  [[ -n "${WEBHOOK_URL:-}" ]] || [[ -n "${TELEGRAM_BOT_TOKEN:-}" && -n "${TELEGRAM_CHAT_ID:-}" ]]
 }
 
 # ── Severidade ──────────────────────────────────────────────────────────────

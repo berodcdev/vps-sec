@@ -135,21 +135,21 @@ _audit_alert_new_findings() {
              <<<"$current_json" 2>/dev/null | sort -u)"
 
   # GOTCHA: gravar o snapshot ANTES de decidir se alerta. Antes, sem
-  # WEBHOOK_URL a função retornava cedo e o arquivo nunca era escrito — então,
+  # canal de alerta a função retornava cedo e o arquivo nunca era escrito — então,
   # ao configurar o webhook semanas depois, TODOS os findings antigos chegavam
   # de uma vez como se fossem novos.
   local prev_ids=""
   [[ -f "$prev" ]] && prev_ids="$(sort -u "$prev")"
   printf '%s\n' "$cur_ids" >"$prev" 2>/dev/null || true
 
-  [[ -z "${WEBHOOK_URL:-}" ]] && return 0
+  alert_channels_configured || return 0
   [[ -f "$VPS_SEC_PREFIX/lib/alert.sh" ]] || return 0
 
   # shellcheck source=/dev/null
   . "$VPS_SEC_PREFIX/lib/alert.sh"
 
   # Resolvidos: estavam no anterior e sumiram. Um evento só, com a lista —
-  # fecha o ciclo no n8n (ticket/alerta aberto pode ser encerrado).
+  # fecha o ciclo no receptor (ticket/alerta aberto pode ser encerrado).
   local resolved
   resolved="$(comm -23 <(printf '%s\n' "$prev_ids" | sed '/^$/d' | sort -u) <(printf '%s\n' "$cur_ids" | sed '/^$/d' | sort -u))"
   if [[ -n "$resolved" ]]; then

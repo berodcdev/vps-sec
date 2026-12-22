@@ -258,7 +258,7 @@ rollback_pending_ufw() {
 
 _rollback_notify() {
   local component="$1" dir="$2"
-  [[ -n "${WEBHOOK_URL:-}" && -f "$VPS_SEC_PREFIX/lib/alert.sh" ]] || return 0
+  alert_channels_configured && [[ -f "$VPS_SEC_PREFIX/lib/alert.sh" ]] || return 0
   . "$VPS_SEC_PREFIX/lib/alert.sh"
   alert_send "harden_rollback" "high" \
     "$(jq -n --arg d "$(basename "$dir")" --arg c "$component" \

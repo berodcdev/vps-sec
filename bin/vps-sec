@@ -48,7 +48,8 @@ usage() {
     ${C_GREEN}baseline update${C_RESET} ${C_DIM}[…]${C_RESET}         atualiza baselines (portas, containers…)
     ${C_GREEN}digest${C_RESET} ${C_DIM}[--now]${C_RESET}              resumo diário / heartbeat
     ${C_GREEN}attackers${C_RESET} ${C_DIM}[--json|--top N]${C_RESET}    histórico de IPs que tentaram força bruta
-    ${C_GREEN}test-webhook${C_RESET}                envia um evento de teste ao n8n
+    ${C_GREEN}test-alert${C_RESET}                  envia um teste a cada canal (Telegram/webhook)
+    ${C_GREEN}telegram-chats${C_RESET}              mostra o chat id de quem falou com o bot
 
   ${C_BOLD}${C_YELLOW}▸ Manutenção${C_RESET}
     ${C_GREEN}self-update${C_RESET} ${C_DIM}[--channel c]${C_RESET}   atualiza para a release assinada do canal
@@ -136,13 +137,27 @@ case "$cmd" in
     baseline_main "$@"
     ;;
 
-  test-webhook)
+  test-alert|test-webhook)
     require_root
     detect_system
     load_config
     # shellcheck source=/dev/null
     . "$VPS_SEC_PREFIX/lib/alert.sh"
     alert_test
+    ;;
+
+  telegram-chats)
+    # Antes de configurar, o token pode vir como argumento (sem gravar nada).
+    require_root
+    detect_system
+    load_config
+    # shellcheck source=/dev/null
+    . "$VPS_SEC_PREFIX/lib/alert.sh"
+    if [[ -n "${1:-}" ]]; then
+      [[ "$1" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{30,}$ ]] || die "token inválido (formato 123456789:AA...)"
+      TELEGRAM_BOT_TOKEN="$1"
+    fi
+    alert_telegram_chats
     ;;
 
   _notify)

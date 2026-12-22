@@ -59,7 +59,7 @@ if _alert_deliver '{}' missing; then rc=0; else rc=$?; fi
 chk 'falha de endpoint retorna erro' "$rc" 1
 chk 'falha de endpoint preservada no spool' "$(find "$VPS_SEC_STATE/spool" -name '*missing.json' | wc -l)" 1
 # Execute sob errexit real: uma falha de curl não deve impedir o spool.
-if bash -ec '. "$1/lib/common.sh"; . "$1/lib/alert.sh"; sleep(){ :; }; _alert_post(){ return 1; }; _alert_deliver "{}" errexit' _ "$SRC"; then rc=0; else rc=$?; fi
+if bash -ec '. "$1/lib/common.sh"; . "$1/lib/alert.sh"; sleep(){ :; }; WEBHOOK_URL=https://example.invalid/hook; _alert_post(){ return 1; }; _alert_deliver "{}" errexit' _ "$SRC"; then rc=0; else rc=$?; fi
 chk 'falha de entrega retorna 1 sob errexit' "$rc" 1
 chk 'spool escrito sob errexit' "$(find "$VPS_SEC_STATE/spool" -name '*errexit.json' | wc -l)" 1
 

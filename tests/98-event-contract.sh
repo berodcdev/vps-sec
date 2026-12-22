@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Contrato com o n8n: todo event_type emitido pelo código está no schema, e o
+# Contrato do evento: todo event_type emitido pelo código está no schema, e o
 # payload gerado tem exatamente os campos e formatos do schema.
 set -uo pipefail
 : "${SRC:?}" "${TESTROOT:?}"

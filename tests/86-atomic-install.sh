@@ -15,7 +15,7 @@ case "$1" in
     for f in ports.txt containers.txt ips.txt integrity.sha256; do
       [[ -f /var/lib/vps-sec/baseline/$f ]] || touch /var/lib/vps-sec/baseline/$f
     done ;;
-  audit|test-webhook) exit 0 ;;
+  audit|test-webhook|test-alert) exit 0 ;;
   *) exit 1 ;;
 esac
 CLI

@@ -44,9 +44,16 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import json
 class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        # Ping de heartbeat externo (HEARTBEAT_URL).
+        with Path('/var/log/vps-sec-test-webhook.jsonl').open('a') as f:
+            f.write(json.dumps({'_path': self.path, '_method': 'GET'}) + '\n')
+        self.send_response(200)
+        self.end_headers()
     def do_POST(self):
         raw = self.rfile.read(int(self.headers['Content-Length']))
         data = json.loads(raw)
+        data['_path'] = self.path
         # Guarda corpo cru e cabeçalhos de assinatura para conferir o HMAC.
         data['_raw'] = raw.decode('utf-8')
         data['_ts'] = self.headers.get('X-VpsSec-Timestamp')
@@ -172,7 +179,14 @@ case "$stage" in
     secret="$(openssl rand -hex 32)"
     cp /etc/vps-sec/config /root/config.before-detect
     sed -i '/^WEBHOOK_SECRET=/d; /^SCAN_INTERVAL=/d; /^HEARTBEAT_INTERVAL=/d' /etc/vps-sec/config
+    sed -i '/^TELEGRAM_/d; /^HEARTBEAT_URL=/d' /etc/vps-sec/config
     printf 'WEBHOOK_SECRET="%s"\nSCAN_INTERVAL=10\nHEARTBEAT_INTERVAL=30\n' "$secret" >>/etc/vps-sec/config
+    # Telegram e heartbeat externo de verdade (curl confinado pelo systemd),
+    # com a Bot API simulada pelo receptor local.
+    printf 'TELEGRAM_BOT_TOKEN="123456789:AAtestTokenForVmHomologation_000"\nTELEGRAM_CHAT_ID="42"\nHEARTBEAT_URL="http://127.0.0.1:18080/hc/ping"\n' >>/etc/vps-sec/config
+    install -d /etc/systemd/system/vps-sec-monitor.service.d
+    printf '[Service]\nEnvironment=VPS_SEC_TELEGRAM_API=http://127.0.0.1:18080\n' >/etc/systemd/system/vps-sec-monitor.service.d/tg-test.conf
+    systemctl daemon-reload
     : >"$log"
     vps-sec baseline update >/dev/null
     systemctl restart vps-sec-monitor
@@ -191,12 +205,15 @@ case "$stage" in
       want="$(printf '%s.%s' "$ts" "$raw" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$secret" | awk '{print $NF}')"
       [[ "$sig" == "sha256=$want" ]] || { echo "HMAC não confere" >&2; exit 1; }
     done
-    [[ "$(jq -s 'map(select(._sig == null)) | length' "$log")" == 0 ]]
-    echo 'ok VM: heartbeat e HMAC conferidos'
+    [[ "$(jq -s 'map(select(._sig == null and ._method != "GET" and (._path|startswith("/bot")|not))) | length' "$log")" == 0 ]]
+    wait_event '._method=="GET" and ._path=="/hc/ping"' 60
+    echo 'ok VM: heartbeat (webhook e ping externo) e HMAC conferidos'
 
     id vpsdetect >/dev/null 2>&1 || useradd -m vpsdetect
     usermod -aG sudo vpsdetect
     wait_event '.event_type=="user_group_added" and .severity=="critical" and .details.user=="vpsdetect"' 60
+    wait_event '(._path|test("^/bot123456789:[^/]+/sendMessage$")) and .chat_id=="42" and .parse_mode=="HTML" and .disable_notification==false and (.text|test("Usuário adicionado a grupo")) and (.text|test("vpsdetect"))' 60
+    echo 'ok VM: mesmo alerta entregue ao Telegram, tocando (critical)'
     gpasswd -d vpsdetect sudo >/dev/null
     chmod 666 /etc/security/limits.conf
     wait_event '.event_type=="file_permissions" and .severity=="critical"' 60
@@ -220,6 +237,8 @@ case "$stage" in
     systemctl start vps-sec-monitor
     systemd-analyze security vps-sec-monitor.service --no-pager | tail -n 1
     cp /root/config.before-detect /etc/vps-sec/config
+    rm -f /etc/systemd/system/vps-sec-monitor.service.d/tg-test.conf
+    systemctl daemon-reload
     vps-sec baseline update >/dev/null
     systemctl restart vps-sec-monitor
     echo 'ok VM: parada não planejada alertada; confinamento medido'

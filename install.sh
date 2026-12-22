@@ -92,6 +92,9 @@ _source_get() {
 # (nunca pelo argv do filho, que aparece no `ps`).
 WEBHOOK_URL="${VPS_SEC_WEBHOOK_URL:-}"
 WEBHOOK_SECRET="${VPS_SEC_WEBHOOK_SECRET:-}"
+TELEGRAM_TOKEN="${VPS_SEC_TELEGRAM_TOKEN:-}"
+TELEGRAM_CHAT="${VPS_SEC_TELEGRAM_CHAT:-}"
+HEARTBEAT_URL="${VPS_SEC_HEARTBEAT_URL:-}"
 CHANNEL="${VPS_SEC_CHANNEL:-}"
 PIN_VERSION=""
 DEV_BRANCH=""
@@ -105,6 +108,12 @@ while [[ $# -gt 0 ]]; do
     --webhook-url=*) WEBHOOK_URL="${1#*=}" ;;
     --webhook-secret) need_arg "$1" $# "${2:-}"; WEBHOOK_SECRET="$2"; shift ;;
     --webhook-secret=*) WEBHOOK_SECRET="${1#*=}" ;;
+    --telegram-token) need_arg "$1" $# "${2:-}"; TELEGRAM_TOKEN="$2"; shift ;;
+    --telegram-token=*) TELEGRAM_TOKEN="${1#*=}" ;;
+    --telegram-chat) need_arg "$1" $# "${2:-}"; TELEGRAM_CHAT="$2"; shift ;;
+    --telegram-chat=*) TELEGRAM_CHAT="${1#*=}" ;;
+    --heartbeat-url) need_arg "$1" $# "${2:-}"; HEARTBEAT_URL="$2"; shift ;;
+    --heartbeat-url=*) HEARTBEAT_URL="${1#*=}" ;;
     --repo) need_arg "$1" $# "${2:-}"; REPO_FLAG="$2"; shift ;;
     --repo=*) REPO_FLAG="${1#*=}" ;;
     --channel) need_arg "$1" $# "${2:-}"; CHANNEL="$2"; shift ;;
@@ -135,6 +144,9 @@ case "$CHANNEL" in stable|canary) : ;; *) die "Canal inválido: $CHANNEL (use st
 [[ "$GITHUB_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "Repositório inválido: $GITHUB_REPO"
 [[ -z "$PIN_VERSION" || "$PIN_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Versão inválida: $PIN_VERSION (formato vX.Y.Z)"
 [[ -z "$WEBHOOK_SECRET" || "$WEBHOOK_SECRET" =~ ^([0-9a-fA-F]{2}){16,64}$ ]] || die "--webhook-secret deve ser hex com 32 a 128 caracteres (openssl rand -hex 32)"
+[[ -z "$TELEGRAM_TOKEN" || "$TELEGRAM_TOKEN" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{30,}$ ]] || die "--telegram-token inválido (formato 123456789:AA..., do @BotFather)"
+[[ -z "$TELEGRAM_CHAT" || "$TELEGRAM_CHAT" =~ ^(-?[0-9]{1,20}|@[A-Za-z0-9_]{5,})$ ]] || die "--telegram-chat inválido (id numérico ou @canal)"
+[[ -z "$HEARTBEAT_URL" || "$HEARTBEAT_URL" =~ ^https?://[^[:space:]\"]+$ ]] || die "--heartbeat-url deve ser uma URL HTTP(S)"
 [[ "$STABLE_DELAY_HOURS" =~ ^[0-9]+$ ]] || die "VPS_SEC_STABLE_DELAY_HOURS inválido"
 [[ -z "$DEV_BRANCH" || "$DEV_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || die "Branch inválida: $DEV_BRANCH"
 
@@ -267,6 +279,7 @@ elif (( REMOTE )); then
   trap - EXIT
   VPS_SEC_STAGE_TMP="$stage" VPS_SEC_RELEASE_TAG="$tag" VPS_SEC_CHANNEL="$CHANNEL" \
     VPS_SEC_WEBHOOK_URL="$WEBHOOK_URL" VPS_SEC_WEBHOOK_SECRET="$WEBHOOK_SECRET" VPS_SEC_REPO="$GITHUB_REPO" \
+    VPS_SEC_TELEGRAM_TOKEN="$TELEGRAM_TOKEN" VPS_SEC_TELEGRAM_CHAT="$TELEGRAM_CHAT" VPS_SEC_HEARTBEAT_URL="$HEARTBEAT_URL" \
     exec bash "$stage/src/install.sh"
 else
   msg "Instalando a partir do pacote local: $LOCAL_DIR"
@@ -378,12 +391,12 @@ else
   cp "$PREFIX/etc/config.example" "$CONFIG"
   if [[ -n "$WEBHOOK_URL" ]]; then
     write_webhook "$WEBHOOK_URL"
-  elif [[ -t 0 ]]; then
-    read -r -p "URL do webhook do n8n (enter p/ configurar depois): " w
-    [[ -n "$w" ]] && write_webhook "$w"
   fi
 fi
 if [[ -n "$WEBHOOK_SECRET" ]]; then write_config_key WEBHOOK_SECRET "$WEBHOOK_SECRET"; msg "WEBHOOK_SECRET atualizado (POSTs assinados com HMAC)."; fi
+if [[ -n "$TELEGRAM_TOKEN" ]]; then write_config_key TELEGRAM_BOT_TOKEN "$TELEGRAM_TOKEN"; msg "TELEGRAM_BOT_TOKEN atualizado."; fi
+if [[ -n "$TELEGRAM_CHAT" ]]; then write_config_key TELEGRAM_CHAT_ID "$TELEGRAM_CHAT"; msg "TELEGRAM_CHAT_ID atualizado."; fi
+if [[ -n "$HEARTBEAT_URL" ]]; then write_config_key HEARTBEAT_URL "$HEARTBEAT_URL"; msg "HEARTBEAT_URL atualizada."; fi
 chown root:root "$CONFIG"; chmod 600 "$CONFIG"
 
 # ── 5. Units systemd ────────────────────────────────────────────────────────
@@ -444,11 +457,16 @@ prune_releases || msg "aviso: limpeza de releases antigas falhou (seguindo)"
 # ── 6. Baselines + teste + primeira auditoria ──────────────────────────────
 # Baselines existentes são preservados em upgrades (mudanças continuam detectáveis).
 
-if grep -q '^WEBHOOK_URL=.*http' "$CONFIG"; then
-  msg "Testando webhook..."
-  "$BIN_LINK" test-webhook || msg "aviso: teste de webhook falhou — verifique a URL"
+if grep -qE '^(WEBHOOK_URL=.*http|TELEGRAM_BOT_TOKEN=.)' "$CONFIG"; then
+  # Só no install interativo ou com canal recém-informado: o self-update
+  # diário não deve mandar "teste" ao celular todo dia.
+  if [[ "$SELF_UPDATE" == 0 && ( -t 1 || -n "$TELEGRAM_TOKEN$WEBHOOK_URL" ) ]]; then
+    msg "Testando os canais de alerta..."
+    "$BIN_LINK" test-alert || msg "aviso: teste de alerta falhou — veja acima"
+  fi
 else
-  msg "WEBHOOK_URL não configurada — configure em $CONFIG e rode: vps-sec test-webhook"
+  msg "Nenhum canal de alerta configurado. Configure o Telegram em $CONFIG"
+  msg "(TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID; veja: vps-sec telegram-chats) e rode: vps-sec test-alert"
 fi
 
 echo
@@ -465,7 +483,7 @@ cat <<EOF
    vps-sec harden --dry-run     # ver o que seria corrigido
    vps-sec harden --yes         # aplicar correções seguras
    vps-sec monitor status       # estado do monitor
-   vps-sec test-webhook         # testar alerta no n8n
+   vps-sec test-alert           # testar os canais (Telegram/webhook)
 
  Config:   $CONFIG (chmod 600)
  Logs:     /var/log/vps-sec/

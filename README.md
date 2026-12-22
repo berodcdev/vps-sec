@@ -1,8 +1,10 @@
 # vps-sec
 
 Toolkit de segurança para VPS Ubuntu (22.04/24.04), em Bash puro + `jq` + `curl` + systemd.
-Faz **auditoria**, **hardening guiado** e **monitoramento em tempo real** com alertas
-enviados para um webhook do n8n.
+Faz **auditoria**, **hardening guiado** e **monitoramento em tempo real**, com alertas
+direto no celular pelo **Telegram** — força bruta no SSH, container que caiu, porta nova,
+firewall desligado, conta com poder de root, arquivo crítico alterado — sem nenhum
+servidor intermediário para manter.
 
 Três pilares:
 
@@ -19,9 +21,12 @@ Três pilares:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/berodcdev/vps-sec/main/install.sh \
-  | sudo bash -s -- --webhook-url "https://SEU-N8N/webhook/SEU-ID" \
-                    --webhook-secret "$(openssl rand -hex 32)"
+  | sudo bash -s -- --telegram-token "123456789:AA..." --telegram-chat "-1001234567890" \
+                    --heartbeat-url "https://hc-ping.com/SEU-UUID"
 ```
+
+Criar o bot e descobrir o chat id leva 2 minutos: [docs/ALERTAS.md](docs/ALERTAS.md).
+O mesmo bot e chat servem para todas as VPS.
 
 O instalador baixado só escolhe a **release assinada** do canal, confere a
 assinatura Ed25519 com a chave pública embutida nele e entrega a execução ao
@@ -32,8 +37,9 @@ Para fixar também o instalador inicial, baixe-o de uma tag
 
 | Opção | Efeito |
 |---|---|
-| `--webhook-url URL` | destino dos alertas (gravado em `/etc/vps-sec/config`, nunca no código) |
-| `--webhook-secret HEX` | segredo HMAC dos POSTs (ver [n8n](docs/N8N.md)) |
+| `--telegram-token T` `--telegram-chat ID` | alertas no Telegram (gravados em `/etc/vps-sec/config`) |
+| `--heartbeat-url URL` | ping periódico a um "dead-man's switch" (healthchecks.io, Uptime Kuma) |
+| `--webhook-url URL` `--webhook-secret HEX` | opcional: evento JSON integral, assinado com HMAC |
 | `--channel stable\|canary` | canal de atualização (padrão `stable`) |
 | `--version vX.Y.Z` | fixa uma release (`--allow-downgrade` para voltar) |
 | `--dev-branch BRANCH` | **sem assinatura**, só para desenvolvimento |
@@ -92,7 +98,8 @@ vps-sec monitor log           # últimos eventos
 vps-sec baseline update       # atualizar os baselines (após mudanças legítimas)
 vps-sec attackers             # histórico de IPs que tentaram força bruta
 vps-sec attackers --json --top 50   # o mesmo em JSON, para automação
-vps-sec test-webhook          # enviar evento de teste ao n8n
+vps-sec test-alert            # enviar um teste a cada canal configurado
+vps-sec telegram-chats TOKEN  # descobrir o chat id de quem falou com o bot
 vps-sec self-update           # atualizar para a release assinada do canal
 vps-sec audit --only SSH      # auditoria parcial por ID ou prefixo
 vps-sec digest --now          # gerar/enviar o resumo diário
@@ -182,19 +189,19 @@ Além da infra, o audit inspeciona os serviços do stack via `docker inspect`/`e
 
 Configure `BACKUP_WATCH` no config com os caminhos dos seus backups e a idade máxima
 aceitável (`caminho:dias`). O audit alerta (`BKP-001`) se um backup está velho ou
-ausente. Se você tem volumes de dados (Postgres/n8n) mas não configurou `BACKUP_WATCH`,
+ausente. Se você tem volumes de dados (bancos, aplicações) mas não configurou `BACKUP_WATCH`,
 o audit avisa (`BKP-002`).
 
 ```bash
-BACKUP_WATCH="/var/backups/pg:2 /var/backups/n8n:2"
+BACKUP_WATCH="/var/backups/pg:2 /var/backups/app:2"
 ```
 
 ## Saúde de containers
 
-O monitor detecta e alerta no n8n quando um container do baseline **cai**
+O monitor alerta quando um container do baseline **cai**
 (`container_down`), fica **unhealthy** (`container_unhealthy`) ou entra em **loop de
-reinício** (`container_restart_loop`) — útil para saber na hora se o Postgres ou o n8n
-parou. Se o **daemon do Docker** morrer (`docker_daemon_down`) ou **todos** os serviços
+reinício** (`container_restart_loop`) — útil para saber na hora se o banco ou a
+aplicação parou. Se o **daemon do Docker** morrer (`docker_daemon_down`) ou **todos** os serviços
 sumirem de uma vez (`containers_all_down`), você recebe um alerta crítico agregado em
 vez de silêncio ou de uma enxurrada. Ambos exigem três varreduras seguidas, para um
 `systemctl restart docker` de rotina não virar alarme.
@@ -219,7 +226,7 @@ encerrar, o systemd reinicia o conjunto):
 2. **state-scan** (a cada 60 s): portas, containers, UFW, integridade e
    permissões de arquivos críticos, código do próprio agente.
 3. **sender**: drena a fila de alertas com backoff exponencial e envia o
-   `heartbeat`. A detecção só enfileira — webhook lento nunca atrasa a leitura do log.
+   `heartbeat`. A detecção só enfileira — canal lento nunca atrasa a leitura do log.
 
 **Anti-flood**: repetição da mesma chave é deduplicada por cooldown (15 min).
 Há um teto por hora para info..medium (`GLOBAL_ALERT_CAP_HOUR`) e outro para
@@ -267,18 +274,24 @@ um bind na rede do Tailscale/Docker é **médio**, e loopback é **info** (não 
 default). Sockets dual-stack contam como um só — `0.0.0.0:8080` e `[::]:8080` são o
 mesmo serviço, não dois alertas.
 
-Se o webhook estiver fora do ar, os alertas ficam na fila em disco (até 500,
-cortando primeiro a menor severidade) e saem quando ele voltar. O **digest
+Se um canal estiver fora do ar, os alertas ficam na fila em disco dele (até
+500, cortando primeiro a menor severidade) e saem quando ele voltar. O **digest
 diário** (08:00) resume as últimas 24 h; o sinal de vida é o `heartbeat`.
 
-### Payload enviado ao webhook
+### Canais
+
+Telegram (mensagem legível, toca a partir de `high`), heartbeat externo para
+**host silencioso** e webhook genérico opcional: configuração, exemplos e
+verificação do HMAC em [docs/ALERTAS.md](docs/ALERTAS.md).
+
+### Evento (webhook genérico)
 
 ```json
 {
   "schema_version": 1,
   "event_type": "ssh_login_success",
   "severity": "info",
-  "hostname": "vps-n8n-01",
+  "hostname": "vps-app-01",
   "host_ip": "203.0.113.10",
   "timestamp": "2026-07-21T15:04:05Z",
   "agent_version": "0.1.0",
@@ -305,15 +318,6 @@ nele). Tipos agrupados:
 Os findings de aplicação (`RDS-*`, `PG-*`, `TRF-*`, `N8N-*`, `PTR-*`) e de backup
 (`BKP-*`) não têm event_type próprio: quando são `critical`/`high`, viajam dentro de
 `audit_finding.details.check_id`.
-
-### Workflow no n8n
-
-Passo a passo, verificação do HMAC e o alarme de host silencioso: [docs/N8N.md](docs/N8N.md).
-
-1. **Webhook** (POST, com *Raw Body* ligado) → **verificar assinatura** → **Switch** por `event_type`.
-2. `critical`/`high` → notificação imediata; `digest` → resumo por host; `heartbeat` → só registra o último visto.
-3. **Host silencioso**: um Schedule a cada 5 min alerta todo host cujo último
-   `heartbeat` tem mais de `details.next_expected_within_seconds` (20 min no padrão).
 
 ---
 
@@ -346,14 +350,14 @@ O hardening já aplicado **não** é revertido pela desinstalação. Reverta ant
 - **Releases assinadas** (Ed25519), canal stable com janela de 48 h, sem downgrade.
 - **Config lido como dado**: só chaves conhecidas; `$(...)`/crase são recusados
   e nada no arquivo é executado. Precisa pertencer a root e não ser gravável por outros.
-- **Webhook autenticado**: com `WEBHOOK_SECRET`, cada POST leva
-  `X-VpsSec-Timestamp` e `X-VpsSec-Signature: sha256=HMAC(segredo, "ts.corpo")`.
-  URL e segredo nunca aparecem no argv (`ps`).
-- **Silêncio vira alerta**: `heartbeat` a cada 10 min, `agent_stop` em parada
+- **Segredos fora do argv**: token do Telegram, URL e segredo do webhook vão ao
+  `curl` pelo stdin, nunca pela linha de comando (`ps`). Webhook autenticado com
+  `X-VpsSec-Signature: sha256=HMAC(segredo, "ts.corpo")`.
+- **Silêncio vira alerta**: `heartbeat` a cada 10 min (ping externo), `agent_stop` em parada
   não planejada, `agent_uninstalled` e `agent_tampered` (o monitor confere o
   manifesto SHA-256 da release instalada).
 - **Fila outbox**: detecção nunca espera a rede; payload recusado vai para
-  `spool/dead` sem travar o resto; no corte da fila sai primeiro a menor severidade.
+  `<fila>/dead` sem travar o resto; no corte da fila sai primeiro a menor severidade.
 - **Tetos por faixa**: high tem orçamento próprio, critical nunca é cortado, e
   novidade cortada pelo teto não entra no baseline (volta a alertar).
 - **systemd confinado**: `ProtectSystem=strict`, capacidades mínimas, filtro de
