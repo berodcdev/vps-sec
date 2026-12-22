@@ -79,8 +79,11 @@ SCAN_INTERVAL=60
 # update` — mais insistente, porém ruidoso.
 MONITOR_AUTOLEARN="yes"
 
-# Arquivos/diretórios cuja alteração dispara alerta de integridade (sha256).
-INTEGRITY_WATCHLIST="/etc/ssh/sshd_config /etc/ssh/sshd_config.d /etc/sudoers /etc/sudoers.d /etc/passwd /etc/shadow /etc/docker/daemon.json /root/.ssh/authorized_keys /etc/crontab /etc/cron.d"
+# Caminhos EXTRAS vigiados por integridade (conteúdo, dono e permissão).
+# O núcleo — passwd/shadow/group, sudoers, sshd, PAM, ld.so.preload, units
+# systemd, crons, profile, regras do UFW, authorized_keys de todos os usuários
+# e este config — é fixo e sempre vigiado. Separe caminhos por espaço.
+INTEGRITY_WATCHLIST=""
 
 # ── Saúde de containers (monitor) ───────────────────────────────────────────
 # Alertar quando um container do baseline cai, fica unhealthy ou entra em

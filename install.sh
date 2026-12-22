@@ -310,6 +310,10 @@ cp -a "$SRC_DIR"/{bin,lib,modules,systemd,etc,VERSION,install.sh,uninstall.sh} "
 chown -R root:root "$STAGED"
 chmod -R u=rwX,go=rX "$STAGED"
 chmod 755 "$STAGED" "$STAGED/bin/vps-sec" "$STAGED/install.sh" "$STAGED/uninstall.sh"
+# Manifesto do código instalado: o monitor confere e alerta adulteração.
+(cd "$STAGED" && find bin lib modules systemd etc install.sh uninstall.sh VERSION -type f -print0 \
+  | sort -z | xargs -0 sha256sum >.manifest.sha256) || die "falha ao gerar manifesto da release"
+chmod 444 "$STAGED/.manifest.sha256"
 {
   printf 'GITHUB_REPO=%s\n' "$GITHUB_REPO"
   printf 'UPDATE_CHANNEL=%s\n' "$CHANNEL"

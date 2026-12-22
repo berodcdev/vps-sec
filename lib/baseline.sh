@@ -118,16 +118,82 @@ baseline_collect_ips() {
   }' | sort -u
 }
 
-# Hashes de integridade da watchlist.
+# ── Integridade ─────────────────────────────────────────────────────────────
+# Núcleo FIXO: os pontos clássicos de persistência e escalada. Não é
+# configurável — um config antigo (ou adulterado) não pode tirar nada daqui.
+# INTEGRITY_WATCHLIST, no config, só ACRESCENTA caminhos.
+INTEGRITY_CORE=(
+  /etc/passwd /etc/shadow /etc/group /etc/gshadow
+  /etc/sudoers /etc/sudoers.d
+  /etc/ssh/sshd_config /etc/ssh/sshd_config.d /root/.ssh/authorized_keys /root/.ssh/authorized_keys2
+  /etc/pam.d /etc/security/access.conf /etc/security/limits.conf
+  /etc/ld.so.preload /etc/ld.so.conf /etc/ld.so.conf.d
+  /etc/systemd/system /etc/rc.local
+  /etc/crontab /etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly
+  /var/spool/cron/crontabs
+  /etc/profile /etc/profile.d /etc/bash.bashrc /etc/environment /root/.bashrc /root/.profile
+  /etc/hosts /etc/resolv.conf /etc/nsswitch.conf
+  /etc/docker/daemon.json
+  /etc/ufw/user.rules /etc/ufw/user6.rules /etc/ufw/before.rules /etc/ufw/after.rules /etc/default/ufw
+  /etc/vps-sec/config
+)
+# Versão do conjunto vigiado. Ao subir, o monitor ADOTA em silêncio apenas os
+# caminhos que passaram a ser vigiados — sem isso, um upgrade que amplia a
+# lista viraria uma enxurrada de "arquivo alterado" no primeiro scan.
+BASELINE_INTEGRITY_FORMAT="2"
+
+# Caminhos vigiados: núcleo + extras do config + authorized_keys de todo
+# usuário com UID >= 1000 (chave nova num usuário comum = acesso persistente).
+_integrity_targets() {
+  local user uid home
+  {
+    printf '%s\n' "${INTEGRITY_CORE[@]}"
+    # shellcheck disable=SC2086
+    [[ -z "${INTEGRITY_WATCHLIST:-}" ]] || printf '%s\n' ${INTEGRITY_WATCHLIST}
+    while IFS=: read -r user _ uid _ _ home _; do
+      [[ "$uid" =~ ^[0-9]+$ ]] || continue
+      (( uid >= 1000 && uid < 65534 )) || continue
+      [[ "$home" == /* ]] || continue
+      printf '%s\n' "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"
+    done </etc/passwd
+  } | awk 'NF' | sort -u
+}
+
+# Linha "hash  caminho". Symlink vira hash do DESTINO ("link:<alvo>"): um
+# `systemctl enable` de unit maliciosa cria symlink, não arquivo.
+_integrity_link_line() {
+  printf '%s  %s\n' "$(printf 'link:%s' "$(readlink "$1")" | sha256sum | cut -c1-64)" "$1"
+}
+
 baseline_collect_integrity() {
-  local target failed=0
-  for target in ${INTEGRITY_WATCHLIST:-}; do
-    if [[ -f "$target" ]]; then
-      sha256sum "$target" 2>/dev/null || failed=1
+  local target failed=0 p
+  while IFS= read -r target; do
+    if [[ -L "$target" ]]; then
+      _integrity_link_line "$target"
+    elif [[ -f "$target" ]]; then
+      sha256sum -- "$target" 2>/dev/null || failed=1
     elif [[ -d "$target" ]]; then
-      find "$target" -type f -exec sha256sum {} + 2>/dev/null || failed=1
+      find "$target" -xdev -type f -exec sha256sum -- {} + 2>/dev/null || failed=1
+      while IFS= read -r -d '' p; do _integrity_link_line "$p"; done \
+        < <(find "$target" -xdev -type l -print0 2>/dev/null)
     fi
-  done
+  done < <(_integrity_targets)
+  return "$failed"
+}
+
+# Metadados: "modo uid gid  caminho" dos arquivos e diretórios vigiados.
+# Conteúdo igual com dono/modo diferente (sudoers gravável, SUID novo) é tão
+# grave quanto conteúdo alterado — e o sha256 sozinho não vê.
+baseline_collect_meta() {
+  local target failed=0
+  while IFS= read -r target; do
+    [[ -L "$target" ]] && continue
+    if [[ -f "$target" ]]; then
+      stat -c '%a %u %g  %n' -- "$target" 2>/dev/null || failed=1
+    elif [[ -d "$target" ]]; then
+      find "$target" -xdev \( -type f -o -type d \) -printf '%m %U %G  %p\n' 2>/dev/null || failed=1
+    fi
+  done < <(_integrity_targets)
   return "$failed"
 }
 
@@ -158,7 +224,9 @@ baseline_update() {
     --ports) _baseline_write ports.txt baseline_collect_ports && _baseline_stamp_ports_format ;;
     --containers) _baseline_write containers.txt baseline_collect_containers && _baseline_stamp_containers_format ;;
     --ips) _baseline_write ips.txt baseline_collect_ips ;;
-    --integrity) _baseline_write integrity.sha256 baseline_collect_integrity ;;
+    --integrity) _baseline_write integrity.sha256 baseline_collect_integrity \
+                   && _baseline_write integrity.meta baseline_collect_meta \
+                   && _baseline_stamp_integrity_format ;;
     *) die "baseline: alvo desconhecido '$what'" ;;
   esac
 }
@@ -217,7 +285,32 @@ baseline_ensure_containers_format() {
 # para não gerar auto-alerta de integridade).
 baseline_refresh_integrity() {
   ensure_dirs
-  _baseline_write integrity.sha256 baseline_collect_integrity
+  _baseline_write integrity.sha256 baseline_collect_integrity \
+    && _baseline_write integrity.meta baseline_collect_meta \
+    && _baseline_stamp_integrity_format
+}
+
+_baseline_stamp_integrity_format() {
+  printf '%s\n' "$BASELINE_INTEGRITY_FORMAT" >"$_BL_DIR/.integrity-format" 2>/dev/null || true
+}
+
+# Migração do conjunto vigiado: caminhos que JÁ estavam no baseline mantêm o
+# hash antigo (uma alteração anterior ao upgrade continua sendo alertada);
+# só caminhos novos no conjunto são adotados. Metadados nascem da foto atual.
+baseline_ensure_integrity_format() {
+  local f="$_BL_DIR/integrity.sha256" mk="$_BL_DIR/.integrity-format" cur=""
+  [[ -f "$f" ]] || return 0
+  [[ -f "$mk" ]] && cur="$(cat "$mk" 2>/dev/null)"
+  if [[ "$cur" == "$BASELINE_INTEGRITY_FORMAT" && -f "$_BL_DIR/integrity.meta" ]]; then return 0; fi
+  local current merged
+  current="$(baseline_collect_integrity)" || return 1
+  merged="$(awk 'NR==FNR { p=$0; sub(/^[^ ]+  /, "", p); known[p]=1; print; next }
+                 { p=$0; sub(/^[^ ]+  /, "", p); if (!(p in known)) print }' "$f" - <<<"$current" | sed '/^$/d' | sort -u)"
+  _baseline_store integrity.sha256 "$merged" || return 1
+  _baseline_write integrity.meta baseline_collect_meta || return 1
+  _baseline_stamp_integrity_format
+  log_file "baseline de integridade ampliado (formato ${cur:-1} → $BASELINE_INTEGRITY_FORMAT)" \
+    "$VPS_SEC_LOG_DIR/monitor.log" 2>/dev/null || true
 }
 
 # Entrypoint do subcomando `vps-sec baseline`.

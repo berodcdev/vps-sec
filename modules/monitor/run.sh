@@ -51,6 +51,7 @@ monitor_run() {
   # última gravação (ex.: após um self-update que alterou a identidade estável).
   baseline_ensure_containers_format 2>/dev/null || true
   baseline_ensure_ports_format 2>/dev/null || true
+  baseline_ensure_integrity_format 2>/dev/null || true
 
   log_file "monitor iniciado (pid $$)" "$VPS_SEC_LOG_DIR/monitor.log"
 

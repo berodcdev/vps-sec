@@ -22,6 +22,8 @@ monitor_scan_loop() {
     _absorb_containers    || true
     _scan_ufw             || true
     _scan_integrity       || true
+    _scan_integrity_meta  || true
+    _scan_self_integrity  || true
     unset _CONTAINER_SCAN_SNAPSHOT
     _CONTAINER_SCAN_FAILED=0
     sleep "$interval"
@@ -401,4 +403,60 @@ _scan_container_state() {
         $ids 2>/dev/null)
 
   printf '%s' "$newstate" >"$statefile" 2>/dev/null || true
+}
+
+# Dono/modo dos arquivos vigiados. Conteúdo igual com permissão diferente
+# (sudoers gravável por outros, SUID novo, shadow legível) passa batido no
+# sha256. SUID/SGID novo ou escrita para "outros" é crítico.
+_scan_integrity_meta() {
+  local base="$VPS_SEC_STATE/baseline/integrity.meta"
+  [[ -f "$base" ]] || return 0
+  local current; current="$(baseline_collect_meta)" || return 0
+  [[ -n "$current" ]] || return 0
+  local changed line mode uid gid path old sev key absorbed=""
+  # Só caminhos que existiam: arquivo novo/removido é assunto do _scan_integrity.
+  changed="$(awk 'NR==FNR { p=$0; sub(/^[^ ]+ [^ ]+ [^ ]+  /, "", p); old[p]=$1" "$2" "$3; next }
+                  { p=$0; sub(/^[^ ]+ [^ ]+ [^ ]+  /, "", p); m=$1" "$2" "$3
+                    if ((p in old) && old[p] != m) print old[p] "|" $0 }' "$base" - <<<"$current")"
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    old="${line%%|*}"; line="${line#*|}"
+    read -r mode uid gid <<<"$line"; path="${line#*  }"
+    sev="high"
+    if [[ "$mode" =~ ^[2-7][0-7]{3}$ || "${mode: -1}" =~ [2367] ]]; then sev="critical"; fi
+    key="integrity-meta:$path:$mode:$uid:$gid"
+    alert_send "file_permissions" "$sev" \
+      "$(jq -n --arg f "$path" --arg o "$old" --arg n "$mode $uid $gid" '{file:$f, before:$o, after:$n, format:"modo uid gid"}')" \
+      "Permissão/dono de arquivo crítico mudou. SUID/SGID novo ou escrita para outros é sinal clássico de escalada" "$key"
+    log_file "file_permissions $path $old → $mode $uid $gid" "$VPS_SEC_LOG_DIR/monitor.log"
+    alert_was_capped "$key" && absorbed+="$path"$'\n'
+  done <<<"$changed"
+  _autolearn || return 0
+  local newbase
+  # Caminho cujo alerta foi cortado mantém a linha antiga (volta a alertar).
+  newbase="$(awk -v keep="$absorbed" 'BEGIN { n=split(keep, k, "\n"); for (i=1;i<=n;i++) if (k[i]!="") hold[k[i]]=1 }
+      NR==FNR { p=$0; sub(/^[^ ]+ [^ ]+ [^ ]+  /, "", p); old[p]=$0; next }
+      { p=$0; sub(/^[^ ]+ [^ ]+ [^ ]+  /, "", p); print ((p in hold) && (p in old)) ? old[p] : $0 }' "$base" - <<<"$current" | sort -u)"
+  [[ "$newbase" == "$(sort -u "$base")" ]] && return 0
+  _baseline_store integrity.meta "$newbase" || return 1
+}
+
+# O próprio código do agente. O instalador grava .manifest.sha256 na release;
+# uma divergência é adulteração do vps-sec (ou de quem deveria vigiar o host).
+# A cada 10 rodadas: o hash de ~60 arquivos não precisa rodar todo minuto.
+_SELF_CHECK_ROUND=0
+_scan_self_integrity() {
+  _SELF_CHECK_ROUND=$(( (_SELF_CHECK_ROUND + 1) % 10 ))
+  (( _SELF_CHECK_ROUND == 1 )) || return 0
+  local dir; dir="$(cd -P "$VPS_SEC_PREFIX" 2>/dev/null && pwd)" || return 0
+  [[ -f "$dir/.manifest.sha256" ]] || return 0
+  local bad
+  bad="$(cd "$dir" && sha256sum -c --quiet .manifest.sha256 2>/dev/null | sed -n 's/: FAILED.*$//p; s/: FAILED open or read$//p' | sort -u)" || true
+  [[ -n "$bad" ]] || return 0
+  alert_send "agent_tampered" "critical" \
+    "$(jq -n --arg d "$dir" --argjson f "$(printf '%s\n' "$bad" | jq -R -s 'split("\n") | map(select(length>0))')" \
+       '{release_dir:$d, modified_files:$f}')" \
+    "O código do vps-sec foi alterado fora do instalador. Trate como comprometimento: reinstale a release assinada e investigue o acesso root" \
+    "agent_tampered:$(short_sha1 "$bad")"
+  log_file "agent_tampered $(tr '\n' ' ' <<<"$bad")" "$VPS_SEC_LOG_DIR/monitor.log"
 }

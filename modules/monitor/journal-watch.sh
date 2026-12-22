@@ -24,7 +24,7 @@ _line_is_realtime=1
 
 monitor_journal_loop() {
   local ids=() id
-  for id in "${SSH_SYSLOG_IDS[@]}" sudo useradd userdel usermod groupadd; do
+  for id in "${SSH_SYSLOG_IDS[@]}" sudo useradd userdel usermod groupadd gpasswd; do
     ids+=(-t "$id")
   done
 
@@ -153,6 +153,40 @@ _handle_log_line() {
     alert_send "new_user" "high" "$details" \
       "Se você não criou este usuário, investigue imediatamente" "new_user:$newuser"
     log_file "new_user name=$newuser" "$VPS_SEC_LOG_DIR/monitor.log"
+    return 0
+  fi
+
+  # ── Usuário entrou em grupo privilegiado ─────────────────────────────────
+  # usermod -aG:  "add 'bob' to group 'sudo'"  (e uma 2ª linha "shadow group")
+  # gpasswd -a:   "user bob added by root to group sudo"
+  # `usermod -aG sudo` é escalada completa e não altera nenhum arquivo além de
+  # /etc/group — antes só aparecia na varredura de integridade, sem contexto.
+  local guser="" ggroup="" gby=""
+  if [[ "$message" =~ ^add\ \'([^\']+)\'\ to\ group\ \'([^\']+)\' ]]; then
+    guser="${BASH_REMATCH[1]}"; ggroup="${BASH_REMATCH[2]}"
+  elif [[ "$message" =~ ^user\ ([^ ]+)\ added\ by\ ([^ ]+)\ to\ group\ ([^ ]+) ]]; then
+    guser="${BASH_REMATCH[1]}"; gby="${BASH_REMATCH[2]}"; ggroup="${BASH_REMATCH[3]}"
+  fi
+  if [[ -n "$guser" ]]; then
+    local gsev="medium" gmsg="Usuário adicionado a grupo"
+    case "$ggroup" in
+      sudo|admin|wheel|root|adm|docker|lxd|disk|shadow|sudoers)
+        gsev="critical"; gmsg="Usuário adicionado a grupo PRIVILEGIADO ($ggroup)" ;;
+    esac
+    alert_send "user_group_added" "$gsev" \
+      "$(jq -n --arg u "$guser" --arg g "$ggroup" --arg b "$gby" '{user:$u, group:$g, by:(if $b=="" then null else $b end)}')" \
+      "$gmsg. Se não foi você, remova (gpasswd -d $guser $ggroup) e investigue" "group_add:$guser:$ggroup"
+    log_file "user_group_added user=$guser group=$ggroup sev=$gsev" "$VPS_SEC_LOG_DIR/monitor.log"
+    return 0
+  fi
+
+  # ── UID trocado para 0 (root disfarçado) ─────────────────────────────────
+  if [[ "$message" =~ ^change\ user\ \'([^\']+)\'\ UID\ from\ \'([0-9]+)\'\ to\ \'0\' ]]; then
+    local zuser="${BASH_REMATCH[1]}"
+    alert_send "user_uid_zero" "critical" \
+      "$(jq -n --arg u "$zuser" --arg f "${BASH_REMATCH[2]}" '{user:$u, previous_uid:$f, new_uid:"0"}')" \
+      "Conta recebeu UID 0 (equivale a root). Reverta e investigue imediatamente" "uid0:$zuser"
+    log_file "user_uid_zero user=$zuser" "$VPS_SEC_LOG_DIR/monitor.log"
     return 0
   fi
 

@@ -173,7 +173,8 @@ config_defaults() {
   # Segredo HMAC (hex, 32–128 caracteres). Vazio = POST sem assinatura.
   WEBHOOK_SECRET=""
   SCAN_INTERVAL=60
-  INTEGRITY_WATCHLIST="/etc/ssh/sshd_config /etc/ssh/sshd_config.d /etc/sudoers /etc/sudoers.d /etc/passwd /etc/shadow /etc/docker/daemon.json /root/.ssh/authorized_keys /etc/crontab /etc/cron.d"
+  # Caminhos EXTRAS de integridade (o núcleo fixo está em lib/baseline.sh).
+  INTEGRITY_WATCHLIST=""
   # Auto-learn: absorve a novidade no baseline logo após alertá-la uma vez.
   MONITOR_AUTOLEARN="yes"
   # Saúde de containers (monitor) e consciência de backup (audit).
