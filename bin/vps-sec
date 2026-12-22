@@ -40,6 +40,7 @@ usage() {
        ${C_DIM}--allow-risky${C_RESET}             habilita as correções arriscadas
        ${C_DIM}--only ID[,ID…]${C_RESET}           corrige só estes checks
        ${C_DIM}--confirm-ssh${C_RESET}             confirma a mudança de SSH
+       --confirm-firewall        confirma mudança do UFW
     ${C_GREEN}rollback${C_RESET} ${C_DIM}[last|<ts>|--list]${C_RESET}  restaura um backup do harden
 
   ${C_BOLD}${C_YELLOW}▸ Monitor & alertas${C_RESET}
@@ -92,6 +93,14 @@ case "$cmd" in
     # shellcheck source=/dev/null
     . "$VPS_SEC_PREFIX/lib/backup.sh"
     rollback_pending_ssh
+    ;;
+
+  _rollback-ufw-pending)
+    require_root
+    detect_system
+    load_config
+    . "$VPS_SEC_PREFIX/lib/backup.sh"
+    rollback_pending_ufw
     ;;
 
   rollback)
@@ -173,8 +182,21 @@ case "$cmd" in
     [[ -n "${GITHUB_REPO:-}" ]] || die "GITHUB_REPO não definido em $src"
     log "Atualizando a partir de $GITHUB_REPO@${GITHUB_BRANCH:-main}..."
     # Preserva a config (o install.sh é idempotente e não sobrescreve o config).
-    curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPO/${GITHUB_BRANCH:-main}/install.sh" \
-      | bash -s -- --repo "$GITHUB_REPO" --branch "${GITHUB_BRANCH:-main}" \
+    # Baixe por completo antes de executar: download truncado nunca roda como root.
+    update_script="$(mktemp -t vps-sec-update.XXXXXX)"
+    trap 'rm -f "$update_script"' EXIT
+    commit="$(curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 \
+      "https://api.github.com/repos/$GITHUB_REPO/commits/${GITHUB_BRANCH:-main}" | jq -er '.sha')" \
+      || die "falha ao resolver commit da atualização"
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "commit inválido"
+    if [[ "${INSTALLED_COMMIT:-}" == "$commit" ]]; then
+      ok "Commit $commit já instalado"; exit 0
+    fi
+    curl -fsSL --retry 2 --connect-timeout 10 --max-time 120 \
+      "https://raw.githubusercontent.com/$GITHUB_REPO/$commit/install.sh" \
+      -o "$update_script" || die "falha ao baixar atualização"
+    bash -n "$update_script" || die "instalador baixado inválido"
+    VPS_SEC_COMMIT="$commit" bash "$update_script" --repo "$GITHUB_REPO" --branch "${GITHUB_BRANCH:-main}" \
       || die "falha ao atualizar"
     ;;
 

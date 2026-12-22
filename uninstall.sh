@@ -16,19 +16,36 @@ msg() { printf '\033[36m[uninstall]\033[0m %s\n' "$*"; }
 PURGE=0
 [[ "${1:-}" == "--purge" ]] && PURGE=1
 
+exec 8>/run/lock/vps-sec-install.lock
+flock -n 8 || { echo "Instalação em execução" >&2; exit 1; }
+install -d -m 700 "$STATE"
+exec 7>"$STATE/harden.lock"
+flock -n 7 || { echo "Hardening em execução" >&2; exit 1; }
+exec 6>"$STATE/rollback.lock"
+flock -n 6 || { echo "Rollback em execução" >&2; exit 1; }
+
+# Não remova o agente enquanto ele for necessário para desfazer mudanças de rede.
+if [[ -f "$STATE/ssh-harden-pending" || -f "$STATE/ufw-harden-pending" ]]; then
+  echo "Há rollback de rede pendente. Confirme ou reverta antes de desinstalar." >&2
+  exit 1
+fi
+
 msg "Parando e desabilitando serviços..."
 for u in vps-sec-monitor.service vps-sec-audit.timer vps-sec-digest.timer \
          vps-sec-update.timer vps-sec-audit.service vps-sec-digest.service \
          vps-sec-update.service; do
   systemctl disable --now "$u" >/dev/null 2>&1 || true
 done
-systemctl stop vps-sec-ssh-rollback.timer >/dev/null 2>&1 || true
+systemctl stop vps-sec-ssh-rollback.timer vps-sec-ufw-rollback.timer >/dev/null 2>&1 || true
 
 msg "Removendo units e binário..."
 rm -f "$SYSTEMD_DIR"/vps-sec-*.service "$SYSTEMD_DIR"/vps-sec-*.timer
 systemctl daemon-reload
+rm -f /etc/logrotate.d/vps-sec
 rm -f "$BIN_LINK"
 rm -rf "$PREFIX"
+# Caminho fixo gerenciado pelo instalador; nunca segue o destino de symlinks.
+rm -rf /opt/vps-sec-releases
 
 if [[ "$PURGE" == "1" ]]; then
   msg "Purge: removendo config, estado e logs (backups preservados)..."
