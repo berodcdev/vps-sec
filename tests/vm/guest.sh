@@ -5,16 +5,21 @@ set -euo pipefail
 case "$(systemd-detect-virt)" in qemu|kvm) : ;; *) exit 77 ;; esac
 # Type=simple fica ativo antes de o Bash terminar a inicialização dos workers.
 wait_monitor_child() {
-  local main="$1" children i
+  # Só workers: um filho bash que persiste entre duas amostras. Subshells
+  # transitórios de $(...) também são filhos bash do processo principal, e
+  # matar um deles não testa a supervisão.
+  local main="$1" first second i
   for ((i=0; i<60; i++)); do
-    children="$(pgrep -P "$main" -x bash || true)"
-    if [[ "$(wc -w <<<"$children")" -ge 2 ]]; then
-      printf '%s\n' "$children" | sed -n '1p'
+    first="$(pgrep -P "$main" -x bash | sort || true)"
+    sleep 3
+    second="$(pgrep -P "$main" -x bash | sort || true)"
+    stable="$(comm -12 <(printf '%s\n' "$first") <(printf '%s\n' "$second") | sed '/^$/d')"
+    if [[ "$(wc -l <<<"$stable")" -ge 3 ]]; then
+      printf '%s\n' "$stable" | sed -n '1p'
       return 0
     fi
-    sleep 1
   done
-  echo 'Workers do monitor não iniciaram em 60 segundos' >&2
+  echo 'Workers do monitor não iniciaram em 3 minutos' >&2
   return 1
 }
 
@@ -64,6 +69,9 @@ PY
   echo 'ok VM: instalação + monitor + webhook reais'
 fi
 . /opt/vps-sec/lib/common.sh
+# O wrapper docker() (prazo de DOCKER_TIMEOUT) é do agente; os comandos do
+# próprio roteiro (pull/compose sob emulação lenta) usam o binário real.
+unset -f docker
 config_defaults
 load_config
 detect_system
