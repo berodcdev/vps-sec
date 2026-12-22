@@ -97,10 +97,15 @@ case "$stage" in
     main_pid="$(systemctl show -p MainPID --value vps-sec-monitor)"
     child="$(wait_monitor_child "$main_pid")"
     kill "$child"
-    sleep 8
+    # Espera limitada (TCG sem KVM é lento): o supervisor precisa reerguer.
+    for ((i=0; i<60; i++)); do
+      new_pid="$(systemctl show -p MainPID --value vps-sec-monitor)"
+      [[ "$new_pid" != "$main_pid" && "$new_pid" != 0 ]] && systemctl is-active --quiet vps-sec-monitor && break
+      sleep 1
+    done
     systemctl is-active --quiet vps-sec-monitor
     [[ "$(systemctl show -p MainPID --value vps-sec-monitor)" != "$main_pid" ]]
-    systemctl start vps-sec-audit.service
+    systemctl start vps-sec-audit.service || { journalctl --no-pager -u vps-sec-audit.service -n 40 >&2; exit 1; }
     [[ "$(systemctl show -p Result --value vps-sec-audit.service)" == success ]]
     logrotate --debug /etc/logrotate.d/vps-sec
     echo 'ok VM: upgrade preserva baseline/config, worker supervisionado e auditoria agendada saudável'
@@ -346,7 +351,12 @@ YAML
     main_pid="$(systemctl show -p MainPID --value vps-sec-monitor)"
     child="$(wait_monitor_child "$main_pid")"
     kill "$child"
-    sleep 8
+    # Espera limitada (TCG sem KVM é lento): o supervisor precisa reerguer.
+    for ((i=0; i<60; i++)); do
+      new_pid="$(systemctl show -p MainPID --value vps-sec-monitor)"
+      [[ "$new_pid" != "$main_pid" && "$new_pid" != 0 ]] && systemctl is-active --quiet vps-sec-monitor && break
+      sleep 1
+    done
     systemctl is-active --quiet vps-sec-monitor
     [[ "$(systemctl show -p MainPID --value vps-sec-monitor)" != "$main_pid" ]]
     echo 'ok VM: morte de worker provoca reinício supervisionado'

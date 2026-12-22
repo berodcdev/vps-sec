@@ -13,8 +13,9 @@ TimeoutStartSec=30min
 # Sem PrivateTmp: a auditoria precisa ver o /tmp real (SUID/world-writable).
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/vps-sec /var/log/vps-sec /run
+ReadWritePaths=/var/lib/vps-sec /var/log/vps-sec /run /tmp /var/tmp
 # /run: iptables (via ufw status) precisa do /run/xtables.lock para consultar regras.
+# /tmp: com ProtectSystem=strict ele ficaria somente leitura (mktemp do relatório).
 ProtectHome=read-only
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
