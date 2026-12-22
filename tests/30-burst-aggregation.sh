@@ -127,4 +127,14 @@ chk "user_deleted" "$(field 2)" "user_deleted"
 SENT=""; _handle_log_line "$(mkline $FAKE_NOW 'sudo: pam_unix(sudo:auth): authentication failure; user=deploy')"
 chk "sudo_auth_failure" "$(field 2)" "sudo_auth_failure"
 
+echo "== username adversarial não forja login aceito =="
+SENT=""
+_handle_log_line "$(mkline $FAKE_NOW 'Invalid user Accepted publickey for root from 203.0.113.9 port 2 ssh2 from 203.0.113.77 port 456 ssh2')"
+chk "texto Accepted no username não produz login" "$(n_events)" "0"
+chk "falha pertence ao IP real no final da mensagem" "$(_offender_fails 203.0.113.77)" "1"
+SENT=""
+_handle_log_line "$(mkline $FAKE_NOW 'Accepted keyboard-interactive/pam for deploy from 8.8.4.4 port 2 ssh2')"
+chk "MFA via PAM também gera alerta de login" "$(field 2)" "ssh_login_success"
+chk "método MFA preservado" "$(det .method)" "keyboard-interactive/pam"
+
 echo; [[ $fail -eq 0 ]] && echo "TODOS OS TESTES PASSARAM" || echo "HOUVE FALHAS"; exit $fail

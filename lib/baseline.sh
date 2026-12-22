@@ -66,9 +66,10 @@ port_scope_severity() {
 # Portas em escuta: "<proto> <addr>:<porta>" canonizado e ordenado (sem PID,
 # que muda a cada restart do processo).
 baseline_collect_ports() {
-  has_cmd ss || return 0
-  local proto ap
-  ss -tulnH 2>/dev/null | awk '{print $1, $5}' | while read -r proto ap; do
+  has_cmd ss || return 1
+  local proto ap rows
+  rows="$(ss -tulnH 2>/dev/null)" || return 1
+  printf '%s\n' "$rows" | awk '{print $1, $5}' | while read -r proto ap; do
     [[ -z "$proto" || -z "$ap" ]] && continue
     port_normalize "$proto" "$ap"
   done | sort -u
@@ -85,9 +86,14 @@ baseline_collect_ports() {
 # loop. A label com.docker.swarm.service.name NÃO tem o sufixo de task → estável.
 # Formato por linha (TSV): identidade \t imagem \t ports
 container_snapshot() {
-  docker_alive || return 0
-  docker ps --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.swarm.service.name"}}|{{.Image}}|{{.Ports}}' 2>/dev/null \
-    | while IFS='|' read -r name proj svc swarmsvc image ports; do
+  [[ "${_CONTAINER_SCAN_FAILED:-0}" != 1 ]] || return 1
+  if [[ -v _CONTAINER_SCAN_SNAPSHOT ]]; then
+    printf '%s\n' "$_CONTAINER_SCAN_SNAPSHOT"; return 0
+  fi
+  if ! docker_alive; then [[ "${HAS_DOCKER:-0}" != 1 ]]; return $?; fi
+  local rows
+  rows="$(docker ps --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.swarm.service.name"}}|{{.Image}}|{{.Ports}}' 2>/dev/null)" || return 1
+  printf '%s\n' "$rows" | while IFS='|' read -r name proj svc swarmsvc image ports; do
         local id
         if [[ -n "$svc" ]]; then       id="${proj:+$proj/}$svc"
         elif [[ -n "$swarmsvc" ]]; then id="$swarmsvc"
@@ -97,49 +103,62 @@ container_snapshot() {
 }
 
 # Só as identidades estáveis (uma por linha) — base do diff novo/caído.
-container_ids() { container_snapshot | cut -f1 | grep -v '^[[:space:]]*$' | sort -u; }
+container_ids() { container_snapshot | cut -f1 | awk 'NF' | sort -u; }
 
 # Baseline de containers = conjunto de identidades conhecidas.
 baseline_collect_containers() { container_ids; }
 
 # IPs que já logaram com sucesso via SSH (para distinguir login "novo").
 baseline_collect_ips() {
-  has_cmd journalctl || return 0
-  journalctl _COMM=sshd --since "30 days ago" -o cat 2>/dev/null \
-    | grep -oE 'Accepted (password|publickey) for .* from [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' \
-    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | sort -u
+  has_cmd journalctl || return 1
+  local rows
+  rows="$(journalctl -t sshd -t sshd-session --since "30 days ago" -o cat 2>/dev/null)" || return 1
+  printf '%s\n' "$rows" | awk '/^Accepted (password|publickey|keyboard-interactive\/pam|hostbased|gssapi-with-mic) for / {
+    for(i=1;i<NF;i++) if($i=="from" && $(i+1) ~ /^[0-9a-fA-F:.]+$/) {print $(i+1); break}
+  }' | sort -u
 }
 
 # Hashes de integridade da watchlist.
 baseline_collect_integrity() {
-  local target
+  local target failed=0
   for target in ${INTEGRITY_WATCHLIST:-}; do
     if [[ -f "$target" ]]; then
-      sha256sum "$target" 2>/dev/null
+      sha256sum "$target" 2>/dev/null || failed=1
     elif [[ -d "$target" ]]; then
-      find "$target" -type f -exec sha256sum {} \; 2>/dev/null
+      find "$target" -type f -exec sha256sum {} + 2>/dev/null || failed=1
     fi
-  done | sort -k2
+  done
+  return "$failed"
 }
 
 # ── Atualização dos baselines ───────────────────────────────────────────────
 # baseline_update [--ports|--containers|--integrity|--ips]  (sem flag = todos)
+# Escrita no mesmo filesystem: uma falha de coleta nunca trunca o anterior.
+_baseline_write() {
+  local file="$1" collector="$2" tmp
+  shift 2
+  tmp="$(mktemp "$_BL_DIR/.snapshot.XXXXXX")" || return 1
+  if ! "$collector" "$@" >"$tmp"; then
+    rm -f "$tmp"; error "Coleta incompleta: $file — baseline anterior preservado"; return 1
+  fi
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$_BL_DIR/$file"
+}
+
+_baseline_store() { _baseline_write "$1" printf '%s\n' "$2"; }
+
 baseline_update() {
   ensure_dirs
-  local what="${1:-all}"
+  local what="${1:-all}" failed=0 target
+  if [[ "$what" == all ]]; then
+    for target in --ports --containers --ips --integrity; do baseline_update "$target" || failed=1; done
+    return "$failed"
+  fi
   case "$what" in
-    all)
-      baseline_collect_ports      >"$_BL_DIR/ports.txt"
-      _baseline_stamp_ports_format
-      baseline_collect_containers >"$_BL_DIR/containers.txt"
-      _baseline_stamp_containers_format
-      baseline_collect_ips        >"$_BL_DIR/ips.txt"
-      baseline_collect_integrity  >"$_BL_DIR/integrity.sha256"
-      ;;
-    --ports)      baseline_collect_ports      >"$_BL_DIR/ports.txt"; _baseline_stamp_ports_format ;;
-    --containers) baseline_collect_containers >"$_BL_DIR/containers.txt"; _baseline_stamp_containers_format ;;
-    --ips)        baseline_collect_ips        >"$_BL_DIR/ips.txt" ;;
-    --integrity)  baseline_collect_integrity  >"$_BL_DIR/integrity.sha256" ;;
+    --ports) _baseline_write ports.txt baseline_collect_ports && _baseline_stamp_ports_format ;;
+    --containers) _baseline_write containers.txt baseline_collect_containers && _baseline_stamp_containers_format ;;
+    --ips) _baseline_write ips.txt baseline_collect_ips ;;
+    --integrity) _baseline_write integrity.sha256 baseline_collect_integrity ;;
     *) die "baseline: alvo desconhecido '$what'" ;;
   esac
 }
@@ -188,7 +207,7 @@ baseline_ensure_containers_format() {
   [[ "$cur" == "$BASELINE_CONTAINERS_FORMAT" ]] && return 0
   docker_alive || return 0
   ensure_dirs
-  baseline_collect_containers >"$f" 2>/dev/null || return 0
+  _baseline_write containers.txt baseline_collect_containers || return 1
   _baseline_stamp_containers_format
   log_file "baseline de containers regenerado (formato ${cur:-desconhecido} → $BASELINE_CONTAINERS_FORMAT)" \
     "$VPS_SEC_LOG_DIR/monitor.log" 2>/dev/null || true
@@ -198,7 +217,7 @@ baseline_ensure_containers_format() {
 # para não gerar auto-alerta de integridade).
 baseline_refresh_integrity() {
   ensure_dirs
-  baseline_collect_integrity >"$_BL_DIR/integrity.sha256"
+  _baseline_write integrity.sha256 baseline_collect_integrity
 }
 
 # Entrypoint do subcomando `vps-sec baseline`.
@@ -208,11 +227,11 @@ baseline_main() {
     update)
       ensure_dirs
       if [[ $# -eq 0 ]]; then
-        baseline_update all
+        baseline_update all || return 1
         ok "Baselines atualizados (portas, containers, IPs, integridade)."
       else
         local flag
-        for flag in "$@"; do baseline_update "$flag"; done
+        for flag in "$@"; do baseline_update "$flag" || return 1; done
         ok "Baseline(s) atualizado(s): $*"
       fi
       ;;

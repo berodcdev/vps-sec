@@ -22,6 +22,9 @@ SSH_ALERT_ON_SUCCESS="yes"
 # Digest diário (resumo + heartbeat). (yes/no)
 DIGEST_ENABLED="yes"
 
+# Idade máxima dos relatórios históricos de auditoria; monitor.log usa logrotate.
+AUDIT_RETENTION_DAYS=30
+
 # ── Detecção de brute force ─────────────────────────────────────────────────
 # Nº de falhas de auth do mesmo IP para o IP contar como "ofensor" na janela.
 FAIL_BURST_THRESHOLD=10
@@ -54,6 +57,8 @@ GLOBAL_ALERT_CAP_HOUR=30
 
 # ── Monitor ─────────────────────────────────────────────────────────────────
 # Intervalo (segundos) entre varreduras de estado (portas/containers/integridade).
+# Inteiros decimais, maiores que zero; sem zeros à esquerda. Valores inválidos
+# interrompem o carregamento com diagnóstico. ALERT_COOLDOWN/BURST_REPLAY_GRACE aceitam 0.
 SCAN_INTERVAL=60
 
 # Auto-learn (yes/no). Com "yes", uma porta/container/arquivo novo gera UM
@@ -69,12 +74,20 @@ INTEGRITY_WATCHLIST="/etc/ssh/sshd_config /etc/ssh/sshd_config.d /etc/sudoers /e
 # Alertar quando um container do baseline cai, fica unhealthy ou entra em
 # loop de reinício. (yes/no)
 CONTAINER_HEALTH_ENABLED="yes"
+# Rodadas consecutivas ausentes antes de alertar queda de um serviço (filtra deploys).
+CONTAINER_DOWN_ROUNDS=2
 # Quantos reinícios entre duas varreduras caracterizam um "restart loop".
 RESTART_LOOP_DELTA=3
 # Quantas varreduras consecutivas com o daemon do Docker fora do ar (ou com
 # nenhum container rodando) até tratar como queda real. Evita alarme durante um
 # restart normal do Docker, sem deixar uma queda de verdade passar em silêncio.
 DOCKER_DOWN_ROUNDS=3
+
+# Prazo (segundos) de cada chamada ao Docker (info, ps, inspect, exec). Um
+# daemon pendurado deixa de travar a varredura: a chamada falha, o daemon conta
+# como fora do ar (e entra em DOCKER_DOWN_ROUNDS) e o evento vai para
+# vps-sec.log como docker_timeout. Mantenha bem abaixo de SCAN_INTERVAL.
+DOCKER_TIMEOUT=20
 
 # ── Consciência de backup (audit) ───────────────────────────────────────────
 # Lista de caminhos a vigiar, no formato "caminho:idade_max_dias" separados por

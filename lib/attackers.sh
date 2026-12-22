@@ -56,8 +56,9 @@ attackers_prune() {
 # Top N por total de tentativas, como array JSON (para o digest/payloads).
 attackers_top_json() {
   local n="${1:-10}"
+  [[ "$n" =~ ^[1-9][0-9]*$ ]] || { error "Limite deve ser inteiro positivo"; return 2; }
   [[ -f "$_ATTACKERS" ]] || { echo '[]'; return; }
-  sort -t$'\t' -k4 -rn "$_ATTACKERS" 2>/dev/null | head -n "$n" \
+  sort -t$'\t' -k4 -rn "$_ATTACKERS" 2>/dev/null | sed -n "1,${n}p" \
     | jq -R -s --argjson lim "$n" '
         split("\n") | map(select(length>0) | split("\t")
         | select(length >= 5)
@@ -80,13 +81,15 @@ attackers_main() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --json)  json=1 ;;
-      --top)   top="${2:-20}"; shift ;;
+      --top)   [[ -n "${2:-}" ]] || die "--top exige um número"; top="$2"; shift ;;
       --all)   top=100000 ;;
       --prune) attackers_prune; ok "Histórico podado (retenção: ${ATTACKERS_RETENTION_DAYS:-365} dias)."; return 0 ;;
       *) warn "attackers: opção ignorada '$1'" ;;
     esac
     shift
   done
+
+  [[ "$top" =~ ^[1-9][0-9]*$ ]] || die "--top exige inteiro positivo"
 
   if (( json )); then
     attackers_top_json "$top"
@@ -106,7 +109,7 @@ attackers_main() {
     [[ -z "$ip" ]] && continue
     printf '  %-16s %8s %7s  %-17s %-17s\n' \
       "$ip" "$fails" "${banned:-0}x" "$(fmt_local "$first")" "$(fmt_local "$last")"
-  done < <(sort -t$'\t' -k4 -rn "$_ATTACKERS" 2>/dev/null | head -n "$top")
+  done < <(sort -t$'\t' -k4 -rn "$_ATTACKERS" 2>/dev/null | sed -n "1,${top}p")
   printf '\n  %s IP(s) no histórico · retenção %s dias · %s\n\n' \
     "$total" "${ATTACKERS_RETENTION_DAYS:-365}" "$_ATTACKERS"
 }

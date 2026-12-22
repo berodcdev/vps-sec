@@ -7,7 +7,7 @@ set -uo pipefail
 export VPS_SEC_PREFIX="$SRC"
 export VPS_SEC_STATE="${TESTROOT:?}/state" VPS_SEC_LOG_DIR="${TESTROOT}/log"
 mkdir -p "$VPS_SEC_STATE/baseline" "$VPS_SEC_STATE/dedup" "$VPS_SEC_LOG_DIR"
-. "$SRC/lib/common.sh"; config_defaults; HAS_DOCKER=1
+. "$SRC/lib/common.sh"; config_defaults; CONTAINER_DOWN_ROUNDS=1; HAS_DOCKER=1
 . "$SRC/lib/alert.sh"; . "$SRC/lib/baseline.sh"; . "$SRC/lib/attackers.sh"
 . "$SRC/modules/monitor/state-scan.sh"
 fail=0

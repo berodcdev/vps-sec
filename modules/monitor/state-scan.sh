@@ -6,6 +6,13 @@
 monitor_scan_loop() {
   local interval="${SCAN_INTERVAL:-60}"
   while :; do
+    # Uma foto por rodada: deploy entre coletas não pode ser adotado sem alerta.
+    unset _CONTAINER_SCAN_SNAPSHOT
+    _CONTAINER_SCAN_FAILED=0
+    local snapshot
+    if snapshot="$(container_snapshot)"; then
+      _CONTAINER_SCAN_SNAPSHOT="$snapshot"
+    else _CONTAINER_SCAN_FAILED=1; fi
     _scan_ports           || true
     _scan_docker_daemon   || true
     _scan_containers      || true
@@ -13,6 +20,8 @@ monitor_scan_loop() {
     _absorb_containers    || true
     _scan_ufw             || true
     _scan_integrity       || true
+    unset _CONTAINER_SCAN_SNAPSHOT
+    _CONTAINER_SCAN_FAILED=0
     sleep "$interval"
   done
 }
@@ -55,7 +64,7 @@ _scan_docker_daemon() {
   alert_send "docker_daemon_down" "critical" \
     "$(jq -n --argjson r "$n" --argjson s "${SCAN_INTERVAL:-60}" \
        '{message:"O daemon do Docker não responde", failed_checks:$r, seconds_down:($r*$s)}')" \
-    "Todos os containers estão fora do ar. Verifique: systemctl status docker ; journalctl -u docker -n 50" \
+    "Estado dos containers não verificável; live-restore pode mantê-los ativos. Verifique: systemctl status docker ; journalctl -u docker -n 50" \
     "docker_daemon_down"
   log_file "docker_daemon_down rounds=$n" "$VPS_SEC_LOG_DIR/monitor.log"
 }
@@ -72,8 +81,8 @@ _autolearn() { [[ "${MONITOR_AUTOLEARN:-yes}" == "yes" ]]; }
 _port_process() {
   local port="$1"
   ss -tulnpH 2>/dev/null \
-    | awk -v p=":$port" '$5 ~ p"$" {print; exit}' \
-    | grep -oE 'users:\(\("[^"]+"' | head -1 | sed 's/users:((//; s/"//g'
+    | awk -v p=":$port" '!seen && $5 ~ p"$" {print; seen=1}' \
+    | grep -oE 'users:\(\("[^"]+"' | sed -n '1,1p' | sed 's/users:((//; s/"//g'
 }
 
 # Linhas não vazias, ordenadas e sem repetição — formato que o `comm` exige.
@@ -92,7 +101,7 @@ _sorted_lines() { printf '%s\n' "$1" | grep . | sort -u || true; }
 _scan_ports() {
   local base="$VPS_SEC_STATE/baseline/ports.txt"
   [[ -f "$base" ]] || return 0
-  local current; current="$(baseline_collect_ports)"
+  local current; current="$(baseline_collect_ports)" || return 0
   # Guard: coleta vazia = `ss` falhou/ausente. Não é "todas as portas fecharam",
   # e nunca deve sobrescrever o baseline com nada.
   [[ -z "$current" ]] && return 0
@@ -136,7 +145,7 @@ _scan_ports() {
     newbase="$(_sorted_lines "$keep
 $confirmed")"
     if [[ "$newbase" != "$base_s" ]]; then
-      printf '%s\n' "$newbase" >"$base"
+      _baseline_store ports.txt "$newbase" || return 1
       _baseline_stamp_ports_format
       log_file "autolearn_ports baseline de portas sincronizado" "$VPS_SEC_LOG_DIR/monitor.log"
     fi
@@ -176,12 +185,23 @@ _absorb_containers() {
   [[ -f "$base" ]] || return 0
   local expected current
   expected="$(grep -v '^[[:space:]]*$' "$base" | sort -u)"
-  current="$(container_ids)"
+  current="$(container_ids)" || return 0
   # Mesmo guard do container_down: snapshot vazio com baseline populado é quase
   # sempre um `docker ps` transitório — não zera o baseline por causa disso.
   [[ -n "$expected" && -z "$current" ]] && return 0
+  # Preserve serviços ausentes enquanto a queda ainda está em confirmação.
+  local missing rounds key pending=""
+  while IFS= read -r missing; do
+    [[ -n "$missing" ]] || continue
+    key="container-down/$(short_sha1 "$missing")"
+    rounds="$(cat "$VPS_SEC_STATE/$key-rounds" 2>/dev/null || echo 0)"
+    if (( rounds < ${CONTAINER_DOWN_ROUNDS:-2} )); then pending+="$missing"$'\n';
+    else _rounds_reset "$key"; fi
+  done < <(comm -23 <(_sorted_lines "$expected") <(_sorted_lines "$current"))
+  current="$(_sorted_lines "$current
+$pending")"
   [[ "$current" == "$expected" ]] && return 0
-  if [[ -n "$current" ]]; then printf '%s\n' "$current" >"$base"; else : >"$base"; fi
+  _baseline_store containers.txt "$current" || return 1
   _baseline_stamp_containers_format
   log_file "autolearn_containers baseline de containers sincronizado" "$VPS_SEC_LOG_DIR/monitor.log"
 }
@@ -190,7 +210,9 @@ _absorb_containers() {
 _scan_ufw() {
   [[ "${HAS_UFW:-0}" == "1" ]] || return 0
   local flag="$VPS_SEC_STATE/baseline/ufw-was-active"
-  if ufw status 2>/dev/null | grep -qi 'Status: active'; then
+  local status
+  status="$(ufw status 2>/dev/null)" || return 0
+  if grep -qi 'Status: active' <<<"$status"; then
     touch "$flag" 2>/dev/null || true
     return 0
   fi
@@ -212,15 +234,23 @@ _scan_ufw() {
 _scan_integrity() {
   local base="$VPS_SEC_STATE/baseline/integrity.sha256"
   [[ -f "$base" ]] || return 0
-  local current; current="$(baseline_collect_integrity)"
-  [[ -z "$current" ]] && return 0
+  local current; current="$(baseline_collect_integrity)" || return 0
   # Diferença por linha (hash + caminho).
   local changed
   changed="$(comm -13 <(sort "$base") <(sort <<<"$current") 2>/dev/null)"
-  local line hash file
+  local removed file
+  removed="$(comm -23 <(awk '{sub(/^[^ ]+  /, ""); print}' "$base" | sort) <(printf '%s\n' "$current" | sed '/^$/d; s/^[^ ]*  //' | sort))"
+  while IFS= read -r file; do
+    [[ -n "$file" ]] || continue
+    alert_send "file_integrity" "high" \
+      "$(jq -n --arg f "$file" '{file:$f, change:"deleted"}')" \
+      "Arquivo crítico removido. Investigue a alteração" "integrity:$file:deleted"
+    log_file "file_integrity deleted=$file" "$VPS_SEC_LOG_DIR/monitor.log"
+  done <<<"$removed"
+  local line hash
   while IFS= read -r line; do
     [[ -z "$line" ]] && continue
-    hash="${line%% *}"; file="${line##* }"
+    hash="${line%% *}"; file="${line#*  }"
     local details; details="$(jq -n --arg f "$file" --arg h "${hash:0:16}" \
       '{file:$f, sha256_prefix:$h}')"
     alert_send "file_integrity" "high" "$details" \
@@ -232,8 +262,8 @@ _scan_integrity() {
   # Absorve o novo estado: o alerta de CADA alteração já foi entregue, e manter
   # o hash antigo só produziria repetição. Uma alteração posterior tem hash
   # diferente e volta a alertar.
-  if _autolearn && [[ -n "$changed" ]]; then
-    printf '%s\n' "$current" >"$base"
+  if _autolearn && [[ -n "$changed$removed" ]]; then
+    _baseline_store integrity.sha256 "$current" || return 1
     log_file "autolearn_integrity baseline de integridade sincronizado" "$VPS_SEC_LOG_DIR/monitor.log"
   fi
 }
@@ -250,7 +280,7 @@ _scan_container_state() {
   if [[ -f "$base" ]]; then
     local expected current down n
     expected="$(grep -v '^[[:space:]]*$' "$base" | sort -u)"
-    current="$(container_ids)"
+    current="$(container_ids)" || return 0
     # Guard: se o baseline espera serviços mas o snapshot atual veio VAZIO, é
     # quase certo um `docker ps` transitório (daemon reiniciando, transição de
     # restart) — não a queda simultânea de todos os serviços. Sem o guard, o
@@ -283,9 +313,16 @@ _scan_container_state() {
       return 0
     fi
     _rounds_reset containers-empty
+    install -d -m 700 "$VPS_SEC_STATE/container-down"
+    while IFS= read -r n; do
+      [[ -n "$n" ]] && _rounds_reset "container-down/$(short_sha1 "$n")"
+    done <<<"$current"
     down="$(comm -23 <(printf '%s\n' "$expected") <(printf '%s\n' "$current") 2>/dev/null)"
     while IFS= read -r n; do
       [[ -z "$n" ]] && continue
+      local rounds
+      rounds="$(_rounds_bump "container-down/$(short_sha1 "$n")")"
+      (( rounds >= ${CONTAINER_DOWN_ROUNDS:-2} )) || continue
       alert_send "container_down" "high" \
         "$(jq -n --arg n "$n" '{service:$n, message:"Serviço do baseline não está mais em execução"}')" \
         "Serviço esperado parou/sumiu. Reinicie ou, se foi intencional, rode: vps-sec baseline update --containers" \

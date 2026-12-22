@@ -3,6 +3,7 @@
 # Também funciona como heartbeat: se um host para de mandar digest, o n8n sabe.
 
 digest_main() {
+  [[ "${DIGEST_ENABLED:-yes}" == "yes" ]] || return 0
   require_cmd jq
   # Aceita --now (ou nada); ambos geram e enviam o digest agora.
   _digest_build_and_send
@@ -25,7 +26,7 @@ _digest_build_and_send() {
     local cutoff; cutoff="$(date -u -d "$since" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT00:00:00Z)"
     events_json="$(awk -v c="$cutoff" '$1 >= c {print $2}' "$VPS_SEC_LOG_DIR/monitor.log" 2>/dev/null \
       | sort | uniq -c \
-      | jq -R -s 'split("\n") | map(select(length>0) | ltrimstr(" ") | capture("(?<n>[0-9]+) +(?<k>.+)")) | map({(.k): (.n|tonumber)}) | add // {}' 2>/dev/null || echo "{}")"
+      | jq -R -s 'split("\n") | map(select(length>0) | ltrimstr(" ") | capture("(?<n>[0-9]+) +(?<k>.+)")) | map({(.k): (.n|tonumber)}) | add // {}' 2>/dev/null)" || events_json='{}'
   fi
 
   # Novidades absorvidas pelo auto-learn nas últimas 24h. Com MONITOR_AUTOLEARN
@@ -37,24 +38,24 @@ _digest_build_and_send() {
       '$1 >= c && ($2=="new_listening_port" || $2=="new_docker_container" || $2=="container_down") {
          $1=""; sub(/^ /,""); print }' \
       "$VPS_SEC_LOG_DIR/monitor.log" 2>/dev/null \
-      | sort -u | head -50 \
-      | jq -R -s 'split("\n") | map(select(length>0))' 2>/dev/null || echo "[]")"
+      | sort -u | sed -n '1,50p' \
+      | jq -R -s 'split("\n") | map(select(length>0))' 2>/dev/null)" || absorbed='[]'
   fi
 
   # Top IPs atacantes (24h).
   local top_ips="[]"
   if has_cmd journalctl; then
-    top_ips="$(journalctl _COMM=sshd --since "$since" -o cat 2>/dev/null \
-      | grep -oE 'from [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | awk '{print $2}' \
-      | sort | uniq -c | sort -rn | head -5 \
-      | jq -R -s 'split("\n") | map(select(length>0) | ltrimstr(" ") | capture("(?<count>[0-9]+) +(?<ip>.+)")) | map({ip:.ip, count:(.count|tonumber)})' 2>/dev/null || echo "[]")"
+    top_ips="$(journalctl -t sshd -t sshd-session --since "$since" -o cat 2>/dev/null \
+      | auth_failed_ips \
+      | sort | uniq -c | sort -rn | sed -n '1,5p' \
+      | jq -R -s 'split("\n") | map(select(length>0) | ltrimstr(" ") | capture("(?<count>[0-9]+) +(?<ip>.+)")) | map({ip:.ip, count:(.count|tonumber)})' 2>/dev/null)" || top_ips='[]'
   fi
 
   # Updates de segurança pendentes.
   local sec_pending=0
   if has_cmd apt-get; then
     sec_pending="$(apt-get -s -o Debug::NoLocking=true dist-upgrade 2>/dev/null \
-      | grep -c '^Inst.*-security' || echo 0)"
+      | grep -c '^Inst.*-security' || true)"
   fi
 
   # Tamanho do spool.

@@ -66,10 +66,12 @@ detect_system() {
     OS_PRETTY="${PRETTY_NAME:-$OS_ID $OS_VERSION_ID}"
   fi
 
+  local units
+  units="$(systemctl list-unit-files --no-pager 2>/dev/null || true)"
   # Unit do SSH: Ubuntu usa 'ssh', algumas distros usam 'sshd'.
-  if systemctl list-unit-files 2>/dev/null | grep -q '^ssh\.service'; then
+  if grep -q '^ssh\.service' <<<"$units"; then
     SSH_UNIT="ssh"
-  elif systemctl list-unit-files 2>/dev/null | grep -q '^sshd\.service'; then
+  elif grep -q '^sshd\.service' <<<"$units"; then
     SSH_UNIT="sshd"
   else
     SSH_UNIT="ssh"
@@ -94,13 +96,46 @@ detect_system() {
 detect_primary_ip() {
   local ip=""
   if has_cmd ip; then
-    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p' | head -1)"
+    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p' | sed -n '1,1p')"
   fi
   [[ -z "$ip" ]] && ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
   printf '%s' "$ip"
 }
 
-# Docker está presente E o daemon responde?
+# ── Docker com prazo ────────────────────────────────────────────────────────
+# Toda chamada `docker ...` dos módulos passa por esta função (função tem
+# precedência sobre o binário do PATH), então nenhum ponto de chamada muda.
+# Motivo: um daemon pendurado — o socket aceita e nunca responde — deixava
+# `docker info/ps/inspect/exec` bloqueados sem limite. Isso segurava a varredura
+# inteira do monitor, inclusive o próprio alerta de daemon indisponível, e
+# travava o audit. Com prazo, a chamada falha com rc 124 (ou 137, se o SIGTERM
+# não bastou e foi preciso SIGKILL), e os chamadores já tratam rc≠0 ou saída
+# vazia como "estado não verificável" — nunca como "zero containers".
+#
+# Daemon pendurado fica lembrado por DOCKER_TIMEOUT segundos (_DOCKER_HUNG_UNTIL):
+# durante essa janela as chamadas falham na hora, em vez de cada uma esperar o
+# prazo inteiro. A memória só existe no shell que viu o timeout — o caso que
+# importa é docker_alive, que roda no shell da varredura, não em $(...).
+#
+# GOTCHA: as suítes redefinem docker() depois do source; isso substitui este
+# wrapper de propósito. A suíte 93 testa o wrapper com um docker falso no PATH.
+_DOCKER_HUNG_UNTIL=0
+docker() {
+  local t="${DOCKER_TIMEOUT:-20}" rc=0
+  if (( _DOCKER_HUNG_UNTIL > EPOCHSECONDS )); then return 124; fi
+  if ! has_cmd timeout; then command docker "$@"; return; fi
+  # `timeout` resolve `docker` no PATH (é um binário externo), sem recursão.
+  timeout -k 5 "$t" docker "$@" || rc=$?
+  # Só 124 é inequívoco: 137 também é o rc de um `docker exec` cujo processo
+  # interno morreu por SIGKILL (ex.: OOM), e não é o daemon pendurado.
+  if (( rc == 124 )); then
+    _DOCKER_HUNG_UNTIL=$(( EPOCHSECONDS + t ))
+    log_file "docker_timeout cmd=${1:-?} prazo=${t}s" "$VPS_SEC_LOG_DIR/vps-sec.log"
+  fi
+  return "$rc"
+}
+
+# Docker está presente E o daemon responde (dentro do prazo)?
 docker_alive() {
   [[ "${HAS_DOCKER:-0}" == "1" ]] && docker info >/dev/null 2>&1
 }
@@ -120,6 +155,7 @@ config_defaults() {
   NODE_NAME=""
   ALERT_MIN_SEVERITY="low"
   DIGEST_ENABLED="yes"
+  AUDIT_RETENTION_DAYS=30
   SSH_ALERT_ON_SUCCESS="yes"
   FAIL_BURST_THRESHOLD=10
   FAIL_BURST_WINDOW=60
@@ -136,8 +172,11 @@ config_defaults() {
   MONITOR_AUTOLEARN="yes"
   # Saúde de containers (monitor) e consciência de backup (audit).
   CONTAINER_HEALTH_ENABLED="yes"
+  CONTAINER_DOWN_ROUNDS=2
   RESTART_LOOP_DELTA=3
   DOCKER_DOWN_ROUNDS=3
+  # Prazo (s) de cada chamada ao Docker — ver docker() acima.
+  DOCKER_TIMEOUT=20
   BACKUP_WATCH=""
   BACKUP_DEFAULT_MAX_AGE_DAYS=2
 }
@@ -167,6 +206,8 @@ load_config() {
     CONFIG_LOADED=0
   fi
 
+  config_validate || die "Configuração inválida: $cfg"
+
   # A resolução abaixo roda SEMPRE (mesmo sem arquivo de config), para que
   # NODE_NAME/PRIMARY_IP fiquem corretos em qualquer fluxo.
 
@@ -184,12 +225,40 @@ load_config() {
     fi
   fi
   export WEBHOOK_URL NODE_NAME PRIMARY_IP ALERT_MIN_SEVERITY DIGEST_ENABLED \
-         SSH_ALERT_ON_SUCCESS FAIL_BURST_THRESHOLD FAIL_BURST_WINDOW \
+         SSH_ALERT_ON_SUCCESS AUDIT_RETENTION_DAYS FAIL_BURST_THRESHOLD FAIL_BURST_WINDOW \
          BURST_AGGREGATE_WINDOW BURST_REPLAY_GRACE \
          REPORT_TIMEZONE REPORT_TZ_LABEL ATTACKERS_RETENTION_DAYS \
          ALERT_COOLDOWN GLOBAL_ALERT_CAP_HOUR SCAN_INTERVAL INTEGRITY_WATCHLIST \
-         CONTAINER_HEALTH_ENABLED RESTART_LOOP_DELTA BACKUP_WATCH \
-         BACKUP_DEFAULT_MAX_AGE_DAYS MONITOR_AUTOLEARN DOCKER_DOWN_ROUNDS
+         CONTAINER_HEALTH_ENABLED CONTAINER_DOWN_ROUNDS RESTART_LOOP_DELTA BACKUP_WATCH \
+         BACKUP_DEFAULT_MAX_AGE_DAYS MONITOR_AUTOLEARN DOCKER_DOWN_ROUNDS DOCKER_TIMEOUT
+}
+
+# Valide antes de usar valores em sleep, jq --argjson ou aritmética Bash.
+# Só inteiros decimais canônicos; 08 e expressões não entram na aritmética.
+config_validate() {
+  local key value failed=0
+  for key in AUDIT_RETENTION_DAYS FAIL_BURST_THRESHOLD FAIL_BURST_WINDOW \
+    BURST_AGGREGATE_WINDOW BURST_REPLAY_GRACE ATTACKERS_RETENTION_DAYS \
+    ALERT_COOLDOWN GLOBAL_ALERT_CAP_HOUR SCAN_INTERVAL CONTAINER_DOWN_ROUNDS \
+    RESTART_LOOP_DELTA DOCKER_DOWN_ROUNDS DOCKER_TIMEOUT BACKUP_DEFAULT_MAX_AGE_DAYS; do
+    value="${!key}"
+    if [[ ! "$value" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
+      error "$key deve ser inteiro decimal entre 0 e 999999999"; failed=1; continue
+    fi
+    case "$key" in
+      ALERT_COOLDOWN|BURST_REPLAY_GRACE) : ;;
+      *) if [[ "$value" == 0 ]]; then error "$key deve ser maior que zero"; failed=1; fi ;;
+    esac
+  done
+  for key in DIGEST_ENABLED SSH_ALERT_ON_SUCCESS MONITOR_AUTOLEARN CONTAINER_HEALTH_ENABLED; do
+    case "${!key}" in yes|no) : ;; *) error "$key deve ser yes ou no"; failed=1 ;; esac
+  done
+  case "$ALERT_MIN_SEVERITY" in info|low|medium|high|critical) : ;; *) error "ALERT_MIN_SEVERITY inválida"; failed=1 ;; esac
+  if [[ -n "$WEBHOOK_URL" ]]; then
+    case "$WEBHOOK_URL" in http://?*|https://?*) : ;; *) error "WEBHOOK_URL deve usar HTTP(S)"; failed=1 ;; esac
+    if [[ "$WEBHOOK_URL" == *[$'\n\r']* ]]; then error "WEBHOOK_URL contém quebra de linha"; failed=1; fi
+  fi
+  (( failed == 0 ))
 }
 
 # ── Severidade ──────────────────────────────────────────────────────────────
@@ -257,4 +326,13 @@ ensure_dirs() {
     "$VPS_SEC_STATE/spool" "$VPS_SEC_STATE/dedup" 2>/dev/null || true
   install -d -m 750 "$VPS_SEC_LOG_DIR" 2>/dev/null || true
   install -d -m 700 "$VPS_SEC_BACKUP_DIR" 2>/dev/null || true
+}
+
+# Apenas falhas reais do MESSAGE SSH; nunca conte logins aceitos como atacantes.
+auth_failed_ips() {
+  awk '/^(Failed password|Invalid user|pam_.*authentication failure)/ {
+    for (i=NF-1; i>=1; i--) {
+      if ($i=="from" && $(i+1) ~ /^[0-9a-fA-F:.]+$/) { print $(i+1); next }
+    }
+  }'
 }

@@ -6,7 +6,7 @@ set -uo pipefail
 export VPS_SEC_PREFIX="$SRC"
 export VPS_SEC_STATE="${TESTROOT:?}/state" VPS_SEC_LOG_DIR="${TESTROOT}/log"
 mkdir -p "$VPS_SEC_STATE/baseline" "$VPS_SEC_STATE/dedup" "$VPS_SEC_LOG_DIR"
-. "$SRC/lib/common.sh"; config_defaults
+. "$SRC/lib/common.sh"; config_defaults; CONTAINER_DOWN_ROUNDS=1
 . "$SRC/lib/alert.sh"; . "$SRC/lib/baseline.sh"
 . "$VPS_SEC_MODULES/monitor/state-scan.sh"
 fail=0
@@ -42,5 +42,27 @@ container_snapshot(){ printf ''; }
 SENT=""; one_round
 chk "vazio: sem alerta de down" "$(printf '%s' "$SENT" | grep -c .)" "0"
 chk "vazio: baseline intacto" "$(tr '\n' ',' <"$CB")" "prod/postgres,prod/signal-api,"
+
+echo "== queda parcial transitória durante deploy =="
+CONTAINER_DOWN_ROUNDS=2
+printf 'prod/postgres\nprod/redis\n' >"$CB"
+container_snapshot(){ printf 'prod/postgres\tpg\t\n'; }
+SENT=""; one_round
+chk "primeira ausência não alerta" "$(printf '%s' "$SENT" | grep -c container_down)" "0"
+chk "serviço ausente continua esperado" "$(grep -c prod/redis "$CB")" "1"
+container_snapshot(){ printf 'prod/postgres\tpg\t\nprod/redis\tredis\t\n'; }
+SENT=""; one_round
+chk "volta após uma rodada não vira container novo" "$(printf '%s' "$SENT" | grep -c .)" "0"
+container_snapshot(){ printf 'prod/postgres\tpg\t\n'; }
+SENT=""; one_round; one_round
+chk "queda persistente confirma uma vez" "$(printf '%s' "$SENT" | grep -c container_down)" "1"
+SENT=""; one_round
+chk "queda confirmada não repete após absorver" "$(printf '%s' "$SENT" | grep -c container_down)" "0"
+# Snapshot com erro é diferente de snapshot vazio válido.
+container_ids(){ return 1; }
+printf 'prod/postgres\nprod/redis\n' >"$CB"
+SENT=""; one_round; one_round; one_round
+chk "erro de coleta não vira queda total" "$(printf '%s' "$SENT" | grep -c .)" "0"
+chk "erro de coleta não altera baseline" "$(grep -c prod/redis "$CB")" "1"
 
 echo; [[ $fail -eq 0 ]] && echo "TODOS OS TESTES PASSARAM" || echo "HOUVE FALHAS"; exit $fail

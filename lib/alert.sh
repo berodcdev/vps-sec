@@ -10,19 +10,23 @@ _alert_version() { cat "$VPS_SEC_PREFIX/VERSION" 2>/dev/null || echo "0.0.0"; }
 # A URL vai via --config no stdin (nunca no argv → invisível em `ps`).
 _alert_post() {
   local payload="$1"
+  ALERT_HTTP_CODE="invalid-url"
   [[ -z "${WEBHOOK_URL:-}" ]] && return 1
+  [[ "$WEBHOOK_URL" == http://* || "$WEBHOOK_URL" == https://* ]] || return 2
+  [[ "$WEBHOOK_URL" != *[$'\n\r']* ]] || return 2
 
-  local code
-  code="$(printf 'url = "%s"\n' "$WEBHOOK_URL" | curl -sS -o /dev/null \
+  local code escaped="${WEBHOOK_URL//\\/\\\\}"
+  escaped="${escaped//\"/\\\"}"
+  code="$(printf 'url = "%s"\n' "$escaped" | curl -sS -o /dev/null \
             -w '%{http_code}' --max-time 10 \
             -H 'Content-Type: application/json' \
             -X POST --data-binary "$payload" \
             --config - 2>/dev/null || echo 000)"
 
+  ALERT_HTTP_CODE="$code"
   case "$code" in
     2*) return 0 ;;
-    4*) log_file "alerta rejeitado pelo webhook (HTTP $code) — descartado" \
-          "$VPS_SEC_LOG_DIR/monitor.log"; return 2 ;;  # 2 = não re-tentar
+    400|404|405|410|422) return 2 ;; # payload/endpoint inválido; 401/403/429 podem recuperar
     *)  return 1 ;;                                     # 5xx/timeout → re-tentar
   esac
 }
@@ -35,9 +39,9 @@ _alert_deliver() {
   local i rc
   for i in "${delays[@]}"; do
     (( i > 0 )) && sleep "$i"
-    _alert_post "$payload"; rc=$?
+    if _alert_post "$payload"; then rc=0; else rc=$?; fi
     [[ $rc -eq 0 ]] && return 0
-    [[ $rc -eq 2 ]] && return 1   # 4xx: não adianta repetir
+    [[ $rc -eq 2 ]] && break   # Sem retry imediato, mas preserve para recuperação
   done
   # Falhou tudo → spool.
   _alert_spool_write "$payload" "$event_id"
@@ -48,14 +52,17 @@ _alert_deliver() {
 _alert_spool_write() {
   local payload="$1" event_id="$2"
   install -d -m 700 "$VPS_SEC_STATE/spool" 2>/dev/null || return 1
-  local f; f="$VPS_SEC_STATE/spool/$(epoch)-${event_id}.json"
-  printf '%s\n' "$payload" >"$f" 2>/dev/null || return 1
+  local f tmp; f="$VPS_SEC_STATE/spool/$(epoch)-${event_id}.json"
+  tmp="$(mktemp "$VPS_SEC_STATE/spool/.event.XXXXXX")" || return 1
+  if ! printf '%s\n' "$payload" >"$tmp" || ! mv "$tmp" "$f"; then
+    rm -f "$tmp"; return 1
+  fi
   # Cap de 500 arquivos: remove os mais antigos.
   local count
   count="$(find "$VPS_SEC_STATE/spool" -type f -name '*.json' 2>/dev/null | wc -l)"
   if [[ "${count:-0}" -gt 500 ]]; then
     find "$VPS_SEC_STATE/spool" -type f -name '*.json' -printf '%T@ %p\n' 2>/dev/null \
-      | sort -n | head -n $(( count - 500 )) | awk '{print $2}' \
+      | sort -n | sed -n "1,$(( count - 500 ))p" | awk '{print $2}' \
       | xargs -r rm -f
   fi
   log_file "alerta em spool ($event_id) — webhook indisponível" "$VPS_SEC_LOG_DIR/monitor.log"
@@ -64,18 +71,20 @@ _alert_spool_write() {
 # Tenta reenviar tudo que está no spool (chamado antes de novos envios e no digest).
 alert_flush_spool() {
   [[ -z "${WEBHOOK_URL:-}" ]] && return 0
-  local f payload
-  for f in "$VPS_SEC_STATE"/spool/*.json; do
-    [[ -f "$f" ]] || continue
-    payload="$(cat "$f" 2>/dev/null)" || continue
-    if _alert_post "$payload"; then
-      rm -f "$f"
-    else
-      # Ainda fora do ar: para de tentar para não travar.
-      return 1
-    fi
-  done
-  return 0
+  install -d -m 700 "$VPS_SEC_STATE/spool" 2>/dev/null || return 1
+  # Os dois workers e o digest podem drenar a fila ao mesmo tempo.
+  # O redirecionamento restaura o fd anterior e solta o lock ao sair do bloco.
+  {
+    flock -n 7 || return 0
+    local f payload
+    for f in "$VPS_SEC_STATE"/spool/*.json; do
+      [[ -f "$f" ]] || continue
+      payload="$(cat "$f" 2>/dev/null)" || continue
+      if _alert_post "$payload"; then rm -f "$f"
+      else return 1; fi
+    done
+    return 0
+  } 7>"$VPS_SEC_STATE/spool/.flush.lock"
 }
 
 # ── Dedup / cooldown / cap global (com flock) ───────────────────────────────
@@ -214,13 +223,9 @@ alert_test() {
       timestamp:$ts, agent_version:$ver, event_id:$eid, details:$details,
       suggested_action:null, suppressed_since_last:0}')"
 
-  local code
-  code="$(printf 'url = "%s"\n' "$WEBHOOK_URL" | curl -sS -o /dev/null \
-            -w '%{http_code}' --max-time 10 -H 'Content-Type: application/json' \
-            -X POST --data-binary "$payload" --config - 2>/dev/null || echo 000)"
-  if [[ "$code" == 2* ]]; then
-    ok "Webhook respondeu HTTP $code — alerta de teste entregue."
+  if _alert_post "$payload"; then
+    ok "Webhook respondeu HTTP $ALERT_HTTP_CODE — alerta de teste entregue."
   else
-    die "Webhook respondeu HTTP $code — verifique a URL e a conectividade."
+    die "Webhook não confirmou entrega (HTTP ${ALERT_HTTP_CODE:-000}) — verifique URL e conectividade."
   fi
 }

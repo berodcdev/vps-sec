@@ -72,10 +72,16 @@ _handle_log_line() {
   # Evento mais velho que a folga = backlog reprocessado, não atividade "agora".
   if (( now - ev_ts > grace )); then _line_is_realtime=0; else _line_is_realtime=1; fi
 
+  # Isole MESSAGE antes de interpretar eventos. Um username adversarial pode
+  # conter "Accepted ..."; substring dentro de "Invalid user ..." não é login.
+  local message="$line"
+  if [[ "$line" =~ ^[0-9.]+[[:space:]]+[^[:space:]]+[[:space:]]+[^:]+:[[:space:]](.*)$ ]]; then
+    message="${BASH_REMATCH[1]}"
+  fi
+
   # ── Login SSH bem-sucedido ────────────────────────────────────────────────
-  if [[ "$line" =~ Accepted\ (password|publickey)\ for\ ([^ ]+)\ from\ ([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+) ]]; then
+  if [[ "$message" =~ ^Accepted\ (password|publickey|keyboard-interactive/pam|hostbased|gssapi-with-mic)\ for\ ([^ ]+)\ from\ ([0-9a-fA-F:.]+) ]]; then
     local method="${BASH_REMATCH[1]}" user="${BASH_REMATCH[2]}" ip="${BASH_REMATCH[3]}"
-    [[ "${SSH_ALERT_ON_SUCCESS:-yes}" == "yes" ]] || return 0
 
     # Sucesso vindo de um IP que estava tentando força bruta é O evento que
     # importa: possível comprometimento. Vai como crítico e SEM passar por
@@ -92,6 +98,8 @@ _handle_log_line() {
         "$VPS_SEC_LOG_DIR/monitor.log"
       return 0
     fi
+
+    [[ "${SSH_ALERT_ON_SUCCESS:-yes}" == "yes" ]] || return 0
 
     # Piso 'low' (não 'info') para não ser descartado pelo filtro padrão
     # ALERT_MIN_SEVERITY=low. Root/IP novo elevam para 'high'.
@@ -117,7 +125,7 @@ _handle_log_line() {
   # loga "pam_unix(sudo:auth): authentication failure", que casa com o regex de
   # falha de SSH abaixo; como a linha não tem IP, o bloco dava `return` e o
   # sudo_auth_failure nunca era emitido.
-  if [[ "$line" =~ sudo:.*authentication\ failure ]]; then
+  if [[ "$message" =~ ^(sudo:|pam_[^[:space:]]*\(sudo:auth\):).*authentication\ failure ]]; then
     local suser=""
     [[ "$line" =~ user=([^ ]+) ]] && suser="${BASH_REMATCH[1]}"
     local details; details="$(jq -n --arg u "$suser" '{user:$u}')"
@@ -128,9 +136,9 @@ _handle_log_line() {
   fi
 
   # ── Falha de auth SSH → agregação de brute force ─────────────────────────
-  if [[ "$line" =~ (Failed\ password|Invalid\ user|authentication\ failure) ]]; then
+  if [[ "$message" =~ ^(Failed\ password|Invalid\ user|pam_.*authentication\ failure) ]]; then
     local ip=""
-    if [[ "$line" =~ from\ ([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+) ]]; then
+    if [[ "$message" =~ .*from\ ([0-9a-fA-F:.]+)\ port\ [0-9]+ ]]; then
       ip="${BASH_REMATCH[1]}"
     fi
     [[ -z "$ip" ]] && return 0
@@ -139,7 +147,7 @@ _handle_log_line() {
   fi
 
   # ── Novo usuário criado ──────────────────────────────────────────────────
-  if [[ "$line" =~ new\ user:\ name=([^,]+) ]]; then
+  if [[ "$message" =~ ^new\ user:\ name=([^,]+) ]]; then
     local newuser="${BASH_REMATCH[1]}"
     local details; details="$(jq -n --arg u "$newuser" '{user:$u}')"
     alert_send "new_user" "high" "$details" \
@@ -150,7 +158,7 @@ _handle_log_line() {
 
   # ── Usuário removido ─────────────────────────────────────────────────────
   # userdel loga: "delete user 'nome'".
-  if [[ "$line" =~ delete\ user\ \'([^\']+)\' ]]; then
+  if [[ "$message" =~ ^delete\ user\ \'([^\']+)\' ]]; then
     local deluser="${BASH_REMATCH[1]}"
     local details; details="$(jq -n --arg u "$deluser" '{user:$u}')"
     alert_send "user_deleted" "high" "$details" \
@@ -166,6 +174,10 @@ _handle_log_line() {
 # quem alerta é o flush da janela.
 _register_failed_auth() {
   local ip="$1" ev_ts="$2"
+  # Reinicie histórico de um IP após 24h sem falhas, mesmo sem restart do daemon.
+  if (( ev_ts - ${_burst_seen[$ip]:-0} > 86400 )); then
+    unset '_burst_hist[$ip]'
+  fi
   _burst_seen["$ip"]="$ev_ts"
   if (( _line_is_realtime )); then
     (( _burst_win_start == 0 )) && _burst_win_start="$ev_ts"
@@ -227,7 +239,7 @@ _burst_emit() {
   distinct="$(printf '%s\n' "$pairs" | grep -c . || true)"
   offenders="$(printf '%s\n' "$pairs" | awk -v t="$thr" '$2+0 >= t+0' | grep -c . || true)"
   (( offenders > 0 )) || return 0
-  top="$(printf '%s\n' "$pairs" | grep . | sort -k2 -rn | head -5 \
+  top="$(printf '%s\n' "$pairs" | grep . | sort -k2 -rn | sed -n '1,5p' \
     | jq -R -s 'split("\n") | map(select(length>0) | split(" ")
                 | {ip:.[0], failed_attempts:(.[1]|tonumber)})' 2>/dev/null || echo '[]')"
   [[ -z "$top" ]] && top='[]'
@@ -325,6 +337,8 @@ _OFFENDERS="${VPS_SEC_STATE:-/var/lib/vps-sec}/burst-offenders.tsv"
 # a restart do monitor — o login pode vir depois de o serviço reiniciar.
 _offenders_save() {
   local cutoff=$(( $(epoch) - 86400 )) ip
+  # Tanto falha de escrita quanto de rename preservam o snapshot anterior.
+  # shellcheck disable=SC2015
   {
     for ip in "${!_burst_seen[@]}"; do
       local n=$(( ${_burst_count[$ip]:-0} + ${_burst_backlog[$ip]:-0} + ${_burst_hist[$ip]:-0} ))
@@ -347,6 +361,7 @@ _offenders_load() {
 # Quantas falhas este IP acumulou nas últimas 24h.
 _offender_fails() {
   local ip="$1"
+  if (( $(epoch) - ${_burst_seen[$ip]:-0} > 86400 )); then printf 0; return; fi
   printf '%s' $(( ${_burst_count[$ip]:-0} + ${_burst_backlog[$ip]:-0} + ${_burst_hist[$ip]:-0} ))
 }
 

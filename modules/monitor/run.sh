@@ -48,18 +48,23 @@ monitor_run() {
   baseline_ensure_ports_format 2>/dev/null || true
 
   log_file "monitor iniciado (pid $$)" "$VPS_SEC_LOG_DIR/monitor.log"
+
+
+  # Supervisione os dois filhos: um scan morto não pode deixar serviço "ativo".
+  local _scan_pid="" _journal_pid=""
+  trap 'kill "$_scan_pid" "$_journal_pid" 2>/dev/null || true; wait 2>/dev/null || true; exit 0' TERM INT
+  ( monitor_scan_loop ) &
+  _scan_pid=$!
+  ( monitor_journal_loop ) &
+  _journal_pid=$!
+  # Webhook indisponível não atrasa o nascimento dos dois workers.
   alert_send "agent_start" "info" \
     "$(jq -n --arg v "$(cat "$VPS_SEC_PREFIX/VERSION" 2>/dev/null)" '{message:"Monitor vps-sec iniciado", version:$v}')" \
     "" "agent_start" 2>/dev/null || true
-
-  # Encerramento limpo mata o filho do scan.
-  _scan_pid=""
-  trap '[[ -n "$_scan_pid" ]] && kill "$_scan_pid" 2>/dev/null; log_file "monitor encerrado" "$VPS_SEC_LOG_DIR/monitor.log"; exit 0' TERM INT
-
-  # Loop 2 (state-scan) em background.
-  ( monitor_scan_loop ) &
-  _scan_pid=$!
-
-  # Loop 1 (journal-watch) em foreground — mantém o serviço vivo.
-  monitor_journal_loop
+  wait -n "$_scan_pid" "$_journal_pid" || true
+  log_file "filho do monitor encerrou — reinício solicitado" "$VPS_SEC_LOG_DIR/monitor.log"
+  kill "$_scan_pid" "$_journal_pid" 2>/dev/null || true
+  wait "$_scan_pid" "$_journal_pid" 2>/dev/null || true
+  trap - TERM INT
+  return 1
 }
