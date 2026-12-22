@@ -25,3 +25,4 @@ etc/config
 
 # Cache do runner Python de homologação
 __pycache__/
+dist/

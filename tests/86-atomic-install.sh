@@ -70,6 +70,12 @@ printf '\nif\n' >>"$TESTROOT/package/modules/monitor/run.sh"
 if bash "$TESTROOT/package/install.sh" >"$TESTROOT/syntax.log" 2>&1; then rc=0; else rc=$?; fi
 chk 'pacote com sintaxe inválida é recusado antes da promoção' "$rc" 1
 chk 'pacote inválido não altera ponteiro' "$(readlink -f /opt/vps-sec)" "$before"
+sed -i '$d' "$TESTROOT/package/modules/monitor/run.sh"; sed -i '$d' "$TESTROOT/package/modules/monitor/run.sh"
+for _ in 1 2 3 4; do bash "$TESTROOT/package/install.sh" >"$TESTROOT/prune.log" 2>&1 || echo "falhou: $(tail -2 "$TESTROOT/prune.log")"; done
+chk 'retenção mantém no máximo 3 releases' "$(find /opt/vps-sec-releases -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')" 3
+active="$(readlink -f /opt/vps-sec)"
+chk 'release ativa nunca é removida' "$(test -f "$active/bin/vps-sec" && echo yes)" yes
+chk 'origem registra canal e release' "$(grep -c '^UPDATE_CHANNEL=stable$' "$active/.source")$(grep -c '^INSTALLED_RELEASE=local$' "$active/.source")" 11
 # Não deixe webhook de fixture contaminar a auditoria real da próxima suíte.
 rm -rf /etc/vps-sec
 exit "$fail"

@@ -7,20 +7,29 @@
 #   sudo ./install.sh --webhook-url "https://..."
 set -euo pipefail
 
-# ── Origem do código (troque aqui, ou use as env vars, ao criar seu repo) ───
-# Se nomear o repositório diferente de "vps-sec", ajuste aqui ou use --repo.
+# ── Origem do código ────────────────────────────────────────────────────────
+# Produção instala RELEASES ASSINADAS (tag vX.Y.Z + assinatura Ed25519). O
+# instalador baixado pelo `curl | bash` só escolhe a release, confere a
+# assinatura com a chave pública embutida abaixo e entrega a execução ao
+# install.sh de DENTRO do pacote verificado. Branch sem assinatura só com
+# --dev-branch, explícito, para desenvolvimento.
 GITHUB_REPO="${VPS_SEC_REPO:-berodcdev/vps-sec}"
-GITHUB_BRANCH="${VPS_SEC_BRANCH:-main}"
+RELEASE_PUBKEY='-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAGelf1jEKfx5CWh+xCdV9Vy5t7pyvVLiSKg3mFcxkaSk=
+-----END PUBLIC KEY-----'
+# Canal stable só aceita releases publicadas há pelo menos este tempo: é a
+# janela em que o canary roda a versão nova e uma release ruim pode ser
+# retirada (apagada ou marcada como pre-release) antes de chegar à frota.
+STABLE_DELAY_HOURS="${VPS_SEC_STABLE_DELAY_HOURS:-48}"
 
 PREFIX="/opt/vps-sec"
 CONFIG_DIR="/etc/vps-sec"
 CONFIG="$CONFIG_DIR/config"
 BIN_LINK="/usr/local/bin/vps-sec"
 SYSTEMD_DIR="/etc/systemd/system"
-# URL de tarball explícita (opcional). Se vazio, deriva de GITHUB_REPO/BRANCH.
-REPO_TARBALL="${VPS_SEC_TARBALL:-}"
 TMP=""
 RELEASES=/opt/vps-sec-releases
+KEEP_RELEASES=3
 STAGED=""
 PREVIOUS=""
 PROMOTED=0
@@ -60,26 +69,69 @@ finish_install() {
   [[ -z "$TMP" ]] || rm -rf -- "$TMP"
   [[ -z "$DEPLOY_BACKUP" ]] || rm -rf -- "$DEPLOY_BACKUP"
   if [[ -n "$STAGED" && "$COMMITTED" == 0 ]]; then rm -rf -- "$STAGED"; fi
+  # Diretório de staging do instalador pai (pacote verificado), só o nosso.
+  if [[ "${VPS_SEC_STAGE_TMP:-}" =~ ^/[^[:space:]]*/vps-sec-stage\.[A-Za-z0-9]+$ && -d "$VPS_SEC_STAGE_TMP" ]]; then
+    rm -rf -- "$VPS_SEC_STAGE_TMP"
+  fi
   exit "$rc"
 }
 trap finish_install EXIT
 
-WEBHOOK_URL=""
+msg()  { printf '\033[36m[install]\033[0m %s\n' "$*"; }
+die()  { printf '\033[31m[erro]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Lê um valor do .source instalado SEM executá-lo.
+_source_get() {
+  local f="$PREFIX/.source"
+  [[ -f "$f" ]] || return 0
+  sed -n "s/^$1=//p" "$f" | sed -n '$p' | tr -d "'\""
+}
+
+# A URL do webhook pode chegar pelo ambiente quando o pai repassa a execução
+# (nunca pelo argv do filho, que aparece no `ps`).
+WEBHOOK_URL="${VPS_SEC_WEBHOOK_URL:-}"
+CHANNEL="${VPS_SEC_CHANNEL:-}"
+PIN_VERSION=""
+DEV_BRANCH=""
+SELF_UPDATE=0
+ALLOW_DOWNGRADE=0
+REPO_FLAG=""
+need_arg() { [[ $2 -ge 2 && -n "$3" ]] || { echo "Falta valor: $1" >&2; exit 64; }; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --webhook-url) [[ $# -ge 2 && -n "$2" ]] || { echo "Falta valor: --webhook-url" >&2; exit 64; }; WEBHOOK_URL="$2"; shift ;;
+    --webhook-url) need_arg "$1" $# "${2:-}"; WEBHOOK_URL="$2"; shift ;;
     --webhook-url=*) WEBHOOK_URL="${1#*=}" ;;
-    --repo) [[ $# -ge 2 && -n "$2" ]] || { echo "Falta valor: --repo" >&2; exit 64; }; GITHUB_REPO="$2"; shift ;;
-    --repo=*) GITHUB_REPO="${1#*=}" ;;
-    --branch) [[ $# -ge 2 && -n "$2" ]] || { echo "Falta valor: --branch" >&2; exit 64; }; GITHUB_BRANCH="$2"; shift ;;
-    --branch=*) GITHUB_BRANCH="${1#*=}" ;;
+    --repo) need_arg "$1" $# "${2:-}"; REPO_FLAG="$2"; shift ;;
+    --repo=*) REPO_FLAG="${1#*=}" ;;
+    --channel) need_arg "$1" $# "${2:-}"; CHANNEL="$2"; shift ;;
+    --channel=*) CHANNEL="${1#*=}" ;;
+    --version) need_arg "$1" $# "${2:-}"; PIN_VERSION="$2"; shift ;;
+    --version=*) PIN_VERSION="${1#*=}" ;;
+    --dev-branch) need_arg "$1" $# "${2:-}"; DEV_BRANCH="$2"; shift ;;
+    --self-update) SELF_UPDATE=1 ;;
+    --allow-downgrade) ALLOW_DOWNGRADE=1 ;;
+    # Instalações antigas chamam `curl main/install.sh | bash -s -- --repo R
+    # --branch main`. Esse é o caminho de migração delas para releases
+    # assinadas: --branch é aceito e ignorado.
+    --branch) need_arg "$1" $# "${2:-}"; shift ;;
+    --branch=*) : ;;
     *) echo "opção desconhecida: $1" >&2; exit 64 ;;
   esac
   shift
 done
 
-msg()  { printf '\033[36m[install]\033[0m %s\n' "$*"; }
-die()  { printf '\033[31m[erro]\033[0m %s\n' "$*" >&2; exit 1; }
+# Origem e canal: flag > ambiente > instalação atual > padrão.
+[[ -n "$REPO_FLAG" ]] && GITHUB_REPO="$REPO_FLAG"
+if [[ -z "$REPO_FLAG" && -z "${VPS_SEC_REPO:-}" ]]; then
+  prev_repo="$(_source_get GITHUB_REPO)"; [[ -z "$prev_repo" ]] || GITHUB_REPO="$prev_repo"
+fi
+[[ -n "$CHANNEL" ]] || CHANNEL="$(_source_get UPDATE_CHANNEL)"
+[[ -n "$CHANNEL" ]] || CHANNEL=stable
+case "$CHANNEL" in stable|canary) : ;; *) die "Canal inválido: $CHANNEL (use stable ou canary)" ;; esac
+[[ "$GITHUB_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "Repositório inválido: $GITHUB_REPO"
+[[ -z "$PIN_VERSION" || "$PIN_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Versão inválida: $PIN_VERSION (formato vX.Y.Z)"
+[[ "$STABLE_DELAY_HOURS" =~ ^[0-9]+$ ]] || die "VPS_SEC_STABLE_DELAY_HOURS inválido"
+[[ -z "$DEV_BRANCH" || "$DEV_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || die "Branch inválida: $DEV_BRANCH"
 
 # ── 1. Guards ───────────────────────────────────────────────────────────────
 [[ ${EUID:-$(id -u)} -eq 0 ]] || die "Rode como root (sudo)."
@@ -96,6 +148,128 @@ else
   die "Não foi possível identificar o SO (/etc/os-release ausente)."
 fi
 
+# ── 2. Dependências duras ───────────────────────────────────────────────────
+# Antes da origem: a verificação de assinatura precisa de openssl.
+missing=()
+for dependency in jq curl logrotate openssl; do
+  command -v "$dependency" >/dev/null 2>&1 || missing+=("$dependency")
+done
+if (( ${#missing[@]} )); then
+  msg "Instalando dependências ausentes: ${missing[*]}..."
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq >/dev/null 2>&1 || msg "aviso: apt-get update falhou (seguindo)"
+  apt-get install -y -qq "${missing[@]}" >/dev/null 2>&1 || die "falha ao instalar dependências"
+else
+  msg "Dependências já disponíveis — pacotes do host preservados"
+fi
+
+# ── 3. Origem: release assinada, branch de desenvolvimento ou pacote local ──
+SCRIPT_SELF="${BASH_SOURCE[0]:-}"
+LOCAL_DIR=""
+if [[ -n "$SCRIPT_SELF" && -f "$SCRIPT_SELF" ]]; then
+  LOCAL_DIR="$(cd "$(dirname "$SCRIPT_SELF")" && pwd)"
+fi
+REMOTE=1
+if [[ -n "$LOCAL_DIR" && -f "$LOCAL_DIR/bin/vps-sec" ]] && (( ! SELF_UPDATE )) \
+    && [[ -z "$PIN_VERSION" && -z "$DEV_BRANCH" ]]; then
+  REMOTE=0
+fi
+
+# version_cmp A B → -1, 0 ou 1 (X.Y.Z numérico).
+version_cmp() {
+  local a="$1" b="$2" i x y
+  IFS=. read -r -a xa <<<"$a"; IFS=. read -r -a xb <<<"$b"
+  for i in 0 1 2; do
+    x="${xa[i]:-0}"; y="${xb[i]:-0}"
+    [[ "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]] || { echo 0; return; }
+    if (( 10#$x < 10#$y )); then echo -1; return; fi
+    if (( 10#$x > 10#$y )); then echo 1; return; fi
+  done
+  echo 0
+}
+
+# Escolhe a tag do canal. canary: a release mais nova (inclui pre-release).
+# stable: a mais nova que não é pre-release e passou da janela de soak.
+resolve_release_tag() {
+  local json
+  json="$(curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 \
+    -H 'Accept: application/vnd.github+json' \
+    "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=30")" || return 1
+  jq -er --arg ch "$CHANNEL" --argjson now "$(date +%s)" \
+    --argjson delay "$(( STABLE_DELAY_HOURS * 3600 ))" '
+    [ .[] | select((.draft // false) | not)
+          | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+          | select($ch == "canary"
+                   or (((.prerelease // false) | not)
+                       and ((.published_at | fromdateiso8601) <= ($now - $delay)))) ]
+    | sort_by(.tag_name | ltrimstr("v") | split(".") | map(tonumber))
+    | last | .tag_name' <<<"$json"
+}
+
+verify_signature() {
+  local file="$1" sig="$2" pub
+  pub="$TMP/release-pubkey.pem"
+  if [[ -n "${VPS_SEC_PUBKEY_FILE:-}" ]]; then cp "$VPS_SEC_PUBKEY_FILE" "$pub"
+  else printf '%s\n' "$RELEASE_PUBKEY" >"$pub"; fi
+  openssl pkeyutl -verify -pubin -inkey "$pub" -rawin -in "$file" -sigfile "$sig" >/dev/null 2>&1
+}
+
+if (( REMOTE )) && [[ -n "$DEV_BRANCH" ]]; then
+  # Desenvolvimento: commit da branch, SEM assinatura. Nunca é o padrão.
+  msg "AVISO: --dev-branch instala código NÃO ASSINADO de $GITHUB_REPO@$DEV_BRANCH"
+  commit="$(curl -fsSL --connect-timeout 10 --max-time 60 \
+    "https://api.github.com/repos/$GITHUB_REPO/commits/$DEV_BRANCH" | jq -er '.sha')" || die "Não foi possível resolver o commit"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "Commit inválido"
+  TMP="$(mktemp -d)"
+  curl -fsSL --max-time 300 "https://github.com/$GITHUB_REPO/archive/$commit.tar.gz" \
+    | tar -xz -C "$TMP" --strip-components=1 || die "falha ao baixar o commit $commit"
+  SRC_DIR="$TMP"
+  RELEASE_TAG="dev-$DEV_BRANCH"
+elif (( REMOTE )); then
+  if [[ -n "$PIN_VERSION" ]]; then tag="$PIN_VERSION"
+  else
+    tag="$(resolve_release_tag)" || die "Nenhuma release elegível no canal $CHANNEL de $GITHUB_REPO"
+  fi
+  [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Tag de release inválida: $tag"
+  target="${tag#v}"
+  current=""; [[ -f "$PREFIX/VERSION" ]] && current="$(tr -d '[:space:]' <"$PREFIX/VERSION")"
+  installed_release="$(_source_get INSTALLED_RELEASE)"
+  if [[ -n "$current" && "$installed_release" == v* ]]; then
+    case "$(version_cmp "$target" "$current")" in
+      0) if (( SELF_UPDATE )); then msg "Release $tag já instalada (canal $CHANNEL)"; exit 0; fi ;;
+      -1) if (( ! ALLOW_DOWNGRADE )); then
+            if (( SELF_UPDATE )); then msg "Instalada $current é mais nova que $tag — nada a fazer"; exit 0; fi
+            die "Recusando downgrade $current → $target (use --allow-downgrade)"
+          fi ;;
+    esac
+  fi
+  TMP="$(mktemp -d -t vps-sec-stage.XXXXXXXX)"
+  base="https://github.com/$GITHUB_REPO/releases/download/$tag/vps-sec-$tag.tar.gz"
+  msg "Baixando release $tag ($GITHUB_REPO, canal $CHANNEL)"
+  curl -fsSL --retry 2 --connect-timeout 10 --max-time 300 "$base" -o "$TMP/pkg.tar.gz" \
+    || die "falha ao baixar $base"
+  curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 "$base.sig" -o "$TMP/pkg.sig" \
+    || die "falha ao baixar a assinatura de $tag"
+  verify_signature "$TMP/pkg.tar.gz" "$TMP/pkg.sig" || die "ASSINATURA INVÁLIDA para $tag — instalação recusada"
+  msg "Assinatura Ed25519 verificada"
+  mkdir "$TMP/src"
+  tar -xzf "$TMP/pkg.tar.gz" -C "$TMP/src" --strip-components=1 || die "pacote corrompido"
+  [[ "$(tr -d '[:space:]' <"$TMP/src/VERSION" 2>/dev/null)" == "$target" ]] \
+    || die "VERSION do pacote não corresponde à tag $tag"
+  [[ -f "$TMP/src/install.sh" ]] || die "pacote sem install.sh"
+  # O instalador do pacote verificado assume. Ele limpa o staging ao sair.
+  stage="$TMP"; TMP=""
+  trap - EXIT
+  VPS_SEC_STAGE_TMP="$stage" VPS_SEC_RELEASE_TAG="$tag" VPS_SEC_CHANNEL="$CHANNEL" \
+    VPS_SEC_WEBHOOK_URL="$WEBHOOK_URL" VPS_SEC_REPO="$GITHUB_REPO" \
+    exec bash "$stage/src/install.sh"
+else
+  msg "Instalando a partir do pacote local: $LOCAL_DIR"
+  SRC_DIR="$LOCAL_DIR"
+  RELEASE_TAG="${VPS_SEC_RELEASE_TAG:-local}"
+  [[ "$RELEASE_TAG" =~ ^(local|v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "Release inválida: $RELEASE_TAG"
+fi
+
 # Serializa instalação/upgrade e não sobrepõe código durante rollback pendente.
 exec 8>/run/lock/vps-sec-install.lock
 flock -n 8 || die "Outra instalação/atualização está em execução"
@@ -109,58 +283,6 @@ for pending in /var/lib/vps-sec/{ssh,ufw}-harden-pending; do
   [[ ! -f "$pending" ]] || die "Há confirmação de rede pendente — confirme ou reverta antes de atualizar"
 done
 
-# ── 2. Dependências duras ───────────────────────────────────────────────────
-missing=()
-for dependency in jq curl logrotate; do
-  command -v "$dependency" >/dev/null 2>&1 || missing+=("$dependency")
-done
-if (( ${#missing[@]} )); then
-  msg "Instalando dependências ausentes: ${missing[*]}..."
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq >/dev/null 2>&1 || msg "aviso: apt-get update falhou (seguindo)"
-  apt-get install -y -qq "${missing[@]}" >/dev/null 2>&1 || die "falha ao instalar dependências"
-else
-  msg "Dependências já disponíveis — pacotes do host preservados"
-fi
-
-# ── 3. Código → /opt/vps-sec ────────────────────────────────────────────────
-# Detecta a origem: (a) tarball explícito; (b) diretório local do repo (quando
-# o script está ao lado de bin/vps-sec); (c) via pipe `curl | bash` → baixa do
-# GitHub derivando a URL de GITHUB_REPO/GITHUB_BRANCH.
-SRC_DIR=""
-SCRIPT_SELF="${BASH_SOURCE[0]:-}"
-LOCAL_DIR=""
-if [[ -n "$SCRIPT_SELF" && -f "$SCRIPT_SELF" ]]; then
-  LOCAL_DIR="$(cd "$(dirname "$SCRIPT_SELF")" && pwd)"
-fi
-
-if [[ -n "$REPO_TARBALL" ]]; then
-  msg "Baixando tarball: $REPO_TARBALL"
-  TMP="$(mktemp -d)"
-  curl -fsSL "$REPO_TARBALL" | tar -xz -C "$TMP" --strip-components=1 || die "falha ao baixar/extrair tarball"
-  SRC_DIR="$TMP"
-elif [[ -n "$LOCAL_DIR" && -f "$LOCAL_DIR/bin/vps-sec" ]]; then
-  msg "Instalando a partir do repositório local: $LOCAL_DIR"
-  SRC_DIR="$LOCAL_DIR"
-else
-  # Modo one-line (curl | bash): baixa o tarball do GitHub.
-  case "$GITHUB_REPO" in
-    SEU-USUARIO/*) die "Configure o repositório: use --repo usuario/repo ou VPS_SEC_REPO=usuario/repo" ;;
-  esac
-  # Instala o mesmo commit que forneceu o instalador no self-update.
-  commit="${VPS_SEC_COMMIT:-}"
-  if [[ -z "$commit" ]]; then
-    commit="$(curl -fsSL --connect-timeout 10 --max-time 60 \
-      "https://api.github.com/repos/$GITHUB_REPO/commits/$GITHUB_BRANCH" | jq -er '.sha')" || die "Não foi possível resolver o commit"
-  fi
-  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "Commit inválido"
-  local_tarball="https://github.com/$GITHUB_REPO/archive/$commit.tar.gz"
-  msg "Baixando do GitHub: $GITHUB_REPO@$GITHUB_BRANCH"
-  TMP="$(mktemp -d)"
-  curl -fsSL "$local_tarball" | tar -xz -C "$TMP" --strip-components=1 \
-    || die "falha ao baixar de $local_tarball (repo/branch corretos? é público?)"
-  SRC_DIR="$TMP"
-fi
 [[ -f "$SRC_DIR/bin/vps-sec" ]] || die "código-fonte não encontrado em $SRC_DIR"
 
 # Valide o pacote inteiro antes de substituir qualquer arquivo instalado.
@@ -184,9 +306,10 @@ chown -R root:root "$STAGED"
 chmod -R u=rwX,go=rX "$STAGED"
 chmod 755 "$STAGED" "$STAGED/bin/vps-sec" "$STAGED/install.sh" "$STAGED/uninstall.sh"
 {
-  printf 'GITHUB_REPO=%q\n' "$GITHUB_REPO"
-  printf 'GITHUB_BRANCH=%q\n' "$GITHUB_BRANCH"
-  printf 'INSTALLED_COMMIT=%q\n' "${commit:-local}"
+  printf 'GITHUB_REPO=%s\n' "$GITHUB_REPO"
+  printf 'UPDATE_CHANNEL=%s\n' "$CHANNEL"
+  printf 'INSTALLED_RELEASE=%s\n' "$RELEASE_TAG"
+  printf 'INSTALLED_COMMIT=%s\n' "${commit:-none}"
 } >"$STAGED/.source"
 
 # Snapshot externo ao código: config, units e estados de ativação anteriores.
@@ -287,7 +410,21 @@ systemctl enable --now vps-sec-update.timer >/dev/null 2>&1 || die "falha ao hab
 
 # A promoção só é aceita após monitor e timers operacionais.
 COMMITTED=1
-msg "Release ativa: $STAGED; anterior preservada: ${PREVIOUS:-nenhuma}"
+msg "Release ativa: $STAGED ($RELEASE_TAG); anterior preservada: ${PREVIOUS:-nenhuma}"
+
+# Retenção: a ativa, a anterior (alvo de recuperação) e as mais recentes até
+# KEEP_RELEASES. Caminho fixo, só diretórios nossos, nunca segue symlink.
+prune_releases() {
+  local keep_extra=$(( KEEP_RELEASES - 2 )) dir kept=0
+  while IFS= read -r dir; do
+    [[ -d "$dir" && ! -L "$dir" ]] || continue
+    [[ "$dir" == "$STAGED" || "$dir" == "${PREVIOUS:-}" ]] && continue
+    if (( kept < keep_extra )); then kept=$((kept + 1)); continue; fi
+    rm -rf -- "$dir"
+  done < <(find "$RELEASES" -mindepth 1 -maxdepth 1 -type d \( -name 'release-*' -o -name 'legacy-*' \) \
+             -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+}
+prune_releases || msg "aviso: limpeza de releases antigas falhou (seguindo)"
 
 # ── 6. Baselines + teste + primeira auditoria ──────────────────────────────
 # Baselines existentes são preservados em upgrades (mudanças continuam detectáveis).

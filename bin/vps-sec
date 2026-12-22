@@ -40,7 +40,7 @@ usage() {
        ${C_DIM}--allow-risky${C_RESET}             habilita as correções arriscadas
        ${C_DIM}--only ID[,ID…]${C_RESET}           corrige só estes checks
        ${C_DIM}--confirm-ssh${C_RESET}             confirma a mudança de SSH
-       --confirm-firewall        confirma mudança do UFW
+       ${C_DIM}--confirm-firewall${C_RESET}        confirma mudança do UFW
     ${C_GREEN}rollback${C_RESET} ${C_DIM}[last|<ts>|--list]${C_RESET}  restaura um backup do harden
 
   ${C_BOLD}${C_YELLOW}▸ Monitor & alertas${C_RESET}
@@ -51,7 +51,7 @@ usage() {
     ${C_GREEN}test-webhook${C_RESET}                envia um evento de teste ao n8n
 
   ${C_BOLD}${C_YELLOW}▸ Manutenção${C_RESET}
-    ${C_GREEN}self-update${C_RESET}                 atualiza a partir do repositório
+    ${C_GREEN}self-update${C_RESET} ${C_DIM}[--channel c]${C_RESET}   atualiza para a release assinada do canal
     ${C_GREEN}version${C_RESET} ${C_DIM}·${C_RESET} ${C_GREEN}help${C_RESET}               versão · esta ajuda
     ${C_GREEN}uninstall${C_RESET}                   remove o vps-sec
 
@@ -173,31 +173,12 @@ case "$cmd" in
   help|--help|-h)       usage ;;
 
   self-update)
+    # O instalador da release ATIVA (já confiável) resolve o canal, baixa o
+    # pacote, confere a assinatura Ed25519 e entrega ao instalador verificado.
+    # Opções: --channel stable|canary · --version vX.Y.Z [--allow-downgrade]
     require_root
-    # Lê a origem gravada na instalação.
-    src="$VPS_SEC_PREFIX/.source"
-    [[ -f "$src" ]] || die "origem desconhecida (.source ausente). Reinstale via install.sh --repo usuario/repo"
-    # shellcheck source=/dev/null
-    . "$src"
-    [[ -n "${GITHUB_REPO:-}" ]] || die "GITHUB_REPO não definido em $src"
-    log "Atualizando a partir de $GITHUB_REPO@${GITHUB_BRANCH:-main}..."
-    # Preserva a config (o install.sh é idempotente e não sobrescreve o config).
-    # Baixe por completo antes de executar: download truncado nunca roda como root.
-    update_script="$(mktemp -t vps-sec-update.XXXXXX)"
-    trap 'rm -f "$update_script"' EXIT
-    commit="$(curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 \
-      "https://api.github.com/repos/$GITHUB_REPO/commits/${GITHUB_BRANCH:-main}" | jq -er '.sha')" \
-      || die "falha ao resolver commit da atualização"
-    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "commit inválido"
-    if [[ "${INSTALLED_COMMIT:-}" == "$commit" ]]; then
-      ok "Commit $commit já instalado"; exit 0
-    fi
-    curl -fsSL --retry 2 --connect-timeout 10 --max-time 120 \
-      "https://raw.githubusercontent.com/$GITHUB_REPO/$commit/install.sh" \
-      -o "$update_script" || die "falha ao baixar atualização"
-    bash -n "$update_script" || die "instalador baixado inválido"
-    VPS_SEC_COMMIT="$commit" bash "$update_script" --repo "$GITHUB_REPO" --branch "${GITHUB_BRANCH:-main}" \
-      || die "falha ao atualizar"
+    [[ -f "$VPS_SEC_PREFIX/install.sh" ]] || die "install.sh ausente em $VPS_SEC_PREFIX — reinstale"
+    exec bash "$VPS_SEC_PREFIX/install.sh" --self-update "$@"
     ;;
 
   uninstall)
