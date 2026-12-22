@@ -195,6 +195,7 @@ def main():
             run(ssh + [guest + 'upgrade'], timeout=900)
             run(ssh + [guest + 'safe'], timeout=900)
         run(ssh + [guest + 'compose'], timeout=1800)
+        run(ssh + [guest + 'detect'], timeout=900)
         if not args.connect_port:
             run(['curl', '-fsS', '--retry', '10', '--retry-delay', '2',
                  '--retry-all-errors', '--max-time', '10', f'http://127.0.0.1:{app_port}/'])

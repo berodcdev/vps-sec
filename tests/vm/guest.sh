@@ -20,7 +20,7 @@ wait_monitor_child() {
 
 export VPS_SEC_PREFIX=/opt/vps-sec
 ROOT=/home/ubuntu/vps-sec-src
-stage="${1:?prepare|confirm|expire|verify|upgrade|safe|compose|swarm}"
+stage="${1:?prepare|confirm|expire|verify|upgrade|safe|compose|swarm|detect}"
 vm_failure() {
   local rc="$1" line="$2"
   echo "FALHA VM: stage=$stage linha=$line rc=$rc" >&2
@@ -40,11 +40,18 @@ from pathlib import Path
 import json
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        raw = self.rfile.read(int(self.headers['Content-Length']))
+        data = json.loads(raw)
+        # Guarda corpo cru e cabeçalhos de assinatura para conferir o HMAC.
+        data['_raw'] = raw.decode('utf-8')
+        data['_ts'] = self.headers.get('X-VpsSec-Timestamp')
+        data['_sig'] = self.headers.get('X-VpsSec-Signature')
         with Path('/var/log/vps-sec-test-webhook.jsonl').open('a') as f:
             f.write(json.dumps(data) + '\n')
         self.send_response(204)
         self.end_headers()
+    def log_message(self, *a):
+        pass
 HTTPServer(('127.0.0.1', 18080), Handler).serve_forever()
 PY
   if ! systemctl is-active --quiet vps-sec-test-webhook; then
@@ -139,6 +146,70 @@ case "$stage" in
     fail2ban-client set sshd unbanip 203.0.113.10
     systemctl disable --now fail2ban
     echo 'ok VM: nove sysctls, metadados SSH, serviço/jail e ban fail2ban restaurados'
+    ;;
+  detect)
+    # Monitor CONFINADO pelo systemd real: precisa continuar enxergando UFW,
+    # Docker, sockets, homes e /etc, e entregar com HMAC e heartbeat.
+    log=/var/log/vps-sec-test-webhook.jsonl
+    # Reinicia o receptor para gravar cabeçalhos (versão nova do script).
+    systemctl stop vps-sec-test-webhook 2>/dev/null || true
+    systemctl reset-failed vps-sec-test-webhook 2>/dev/null || true
+    systemd-run --unit=vps-sec-test-webhook /usr/bin/python3 /usr/local/lib/vps-sec-test-webhook.py
+    sleep 1
+    secret="$(openssl rand -hex 32)"
+    cp /etc/vps-sec/config /root/config.before-detect
+    sed -i '/^WEBHOOK_SECRET=/d; /^SCAN_INTERVAL=/d; /^HEARTBEAT_INTERVAL=/d' /etc/vps-sec/config
+    printf 'WEBHOOK_SECRET="%s"\nSCAN_INTERVAL=10\nHEARTBEAT_INTERVAL=30\n' "$secret" >>/etc/vps-sec/config
+    : >"$log"
+    vps-sec baseline update >/dev/null
+    systemctl restart vps-sec-monitor
+    wait_event() { # <filtro jq> <segundos>
+      local i
+      for ((i=0; i<$2; i++)); do
+        if jq -e -s "map(select($1)) | length > 0" "$log" >/dev/null 2>&1; then return 0; fi
+        sleep 1
+      done
+      echo "evento não chegou em $2s: $1" >&2; tail -n 5 "$log" >&2; return 1
+    }
+    wait_event '.event_type=="heartbeat"' 90
+    # Toda entrega veio assinada e a assinatura confere.
+    jq -c 'select(._sig != null) | [._ts, ._sig, ._raw]' "$log" | while IFS= read -r row; do
+      ts="$(jq -r '.[0]' <<<"$row")"; sig="$(jq -r '.[1]' <<<"$row")"; raw="$(jq -r '.[2]' <<<"$row")"
+      want="$(printf '%s.%s' "$ts" "$raw" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$secret" | awk '{print $NF}')"
+      [[ "$sig" == "sha256=$want" ]] || { echo "HMAC não confere" >&2; exit 1; }
+    done
+    [[ "$(jq -s 'map(select(._sig == null)) | length' "$log")" == 0 ]]
+    echo 'ok VM: heartbeat e HMAC conferidos'
+
+    id vpsdetect >/dev/null 2>&1 || useradd -m vpsdetect
+    usermod -aG sudo vpsdetect
+    wait_event '.event_type=="user_group_added" and .severity=="critical" and .details.user=="vpsdetect"' 60
+    gpasswd -d vpsdetect sudo >/dev/null
+    chmod 666 /etc/security/limits.conf
+    wait_event '.event_type=="file_permissions" and .severity=="critical"' 60
+    chmod 644 /etc/security/limits.conf
+    python3 -m http.server 18999 --bind 0.0.0.0 >/dev/null 2>&1 & srv=$!
+    wait_event '.event_type=="new_listening_port" and (.details.listener|test(":18999")) and .details.process=="python3"' 90
+    kill "$srv"
+    docker run -d --name vpsdetect nginx:alpine >/dev/null
+    wait_event '.event_type=="new_docker_container" and .details.service=="vpsdetect"' 60
+    docker rm -f vpsdetect >/dev/null
+    ufw disable >/dev/null
+    wait_event '.event_type=="ufw_disabled"' 60
+    ufw --force enable >/dev/null
+    echo '# adulteração de teste' >>/opt/vps-sec/lib/report.sh
+    wait_event '.event_type=="agent_tampered"' 150
+    sed -i '$d' /opt/vps-sec/lib/report.sh
+    echo 'ok VM: grupo, permissão, porta (com processo), container, UFW e código adulterado detectados sob confinamento'
+
+    systemctl stop vps-sec-monitor
+    wait_event '.event_type=="agent_stop" and .severity=="high" and .details.reason=="stop"' 30
+    systemctl start vps-sec-monitor
+    systemd-analyze security vps-sec-monitor.service --no-pager | tail -n 1
+    cp /root/config.before-detect /etc/vps-sec/config
+    vps-sec baseline update >/dev/null
+    systemctl restart vps-sec-monitor
+    echo 'ok VM: parada não planejada alertada; confinamento medido'
     ;;
   compose)
     export DEBIAN_FRONTEND=noninteractive

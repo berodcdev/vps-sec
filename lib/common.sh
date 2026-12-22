@@ -51,7 +51,10 @@ require_cmd() {
   done
 }
 
-has_cmd() { command -v "$1" >/dev/null 2>&1; }
+# Executável no PATH. `type -P` ignora funções: o wrapper docker() abaixo
+# fazia `command -v docker` responder "sim" em host SEM Docker (HAS_DOCKER=1,
+# baseline de containers falhando na instalação e docker_daemon_down falso).
+has_cmd() { type -P "$1" >/dev/null 2>&1; }
 
 # ── Detecção de sistema (executada uma vez, exporta variáveis) ──────────────
 # Popula: OS_ID, OS_VERSION_ID, OS_PRETTY, SSH_UNIT, SSH_SYSLOG_IDS, HAS_DOCKER,
