@@ -44,7 +44,9 @@ if fix_ssh_root; then rc=0; else rc=$?; fi
 chk 'alias without-password não impede armar proteção de root' "$([[ -f "$TESTROOT/timer-attempt" ]] && echo sim)" sim
 unset SSH_CLIENT SSH_CONNECTION
 chk 'fail2ban funciona sem sessão SSH' "$(_f2b_ignoreip >/dev/null && echo sim)" sim
-chk 'fail2ban preserva sessão IPv6' "$(SSH_CLIENT='2001:db8::10 12345 22' _f2b_ignoreip | grep -c '2001:db8::10')" 1
+chk 'IP da sessão não é liberado por padrão' "$(SSH_CLIENT='203.0.113.9 12345 22' _f2b_ignoreip | grep -c '203.0.113.9')" 0
+chk 'padrão não libera redes privadas inteiras' "$(_f2b_ignoreip | grep -cE '10\.0\.0\.0/8|172\.16|192\.168')" 0
+chk 'fail2ban preserva sessão IPv6 quando pedido' "$(F2B_IGNORE_CURRENT_IP=yes SSH_CLIENT='2001:db8::10 12345 22' _f2b_ignoreip | grep -c '2001:db8::10')" 1
 
 . "$SRC/lib/alert.sh"
 sleep(){ :; }

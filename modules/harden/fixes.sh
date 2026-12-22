@@ -159,7 +159,8 @@ _harden_confirm_risky() {
 # crucialmente — o IP de onde a sessão SSH atual vem. Sem isto é fácil se
 # trancar do lado de fora testando a própria configuração.
 _f2b_ignoreip() {
-  local base="127.0.0.1/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10"
+  local base="${F2B_IGNOREIP:-127.0.0.1/8 ::1 100.64.0.0/10}"
+  [[ "${F2B_IGNORE_CURRENT_IP:-no}" == yes ]] || { printf '%s' "$base"; return; }
   local here="${SSH_CLIENT:-}"; here="${here%% *}"
   [[ -z "$here" ]] && { here="${SSH_CONNECTION:-}"; here="${here%% *}"; }
   if [[ "$here" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || ( "$here" == *:* && "$here" =~ ^[0-9a-fA-F:]+$ ) ]]; then
@@ -297,7 +298,9 @@ fix_ssh_key_perms() {
     backup_metadata "$ak" && backup_metadata "$home/.ssh" || return 1
     chmod 600 "$ak" 2>/dev/null || return 1
     chmod 700 "$home/.ssh" 2>/dev/null || return 1
-    chown "$user" "$ak" "$home/.ssh" 2>/dev/null || return 1
+    # -h: se algo virar symlink entre a checagem e aqui, o dono do ALVO não muda.
+    [[ ! -L "$ak" && ! -L "$home/.ssh" ]] || return 1
+    chown -h "$user" "$ak" "$home/.ssh" 2>/dev/null || return 1
   done </etc/passwd
   backup_record_cmd "corrigiu permissões de authorized_keys"
   ok "permissões de authorized_keys corrigidas"

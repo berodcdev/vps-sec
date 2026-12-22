@@ -99,6 +99,11 @@ report_compute() {
     esac
   done <"$REPORT_FINDINGS_FILE"
 
+  # Cobertura: fração dos checks que chegaram a uma conclusão. Score alto com
+  # cobertura baixa NÃO é um host seguro — é um host pouco verificado.
+  local total=$(( REPORT_CNT_pass + REPORT_CNT_warn + REPORT_CNT_info + REPORT_CNT_skipped \
+    + REPORT_CNT_critical + REPORT_CNT_high + REPORT_CNT_medium + REPORT_CNT_low ))
+  if (( total > 0 )); then REPORT_COVERAGE=$(( (total - REPORT_CNT_skipped) * 100 / total )); else REPORT_COVERAGE=0; fi
   REPORT_SCORE=$(( 100 - penalty ))
   (( REPORT_SCORE < 0 )) && REPORT_SCORE=0
   REPORT_GRADE="$(_grade_for "$REPORT_SCORE")"
@@ -142,7 +147,8 @@ report_render_text() {
       "$REPORT_CNT_low" "$REPORT_CNT_pass" "$REPORT_CNT_skipped"
     local gcol="$C_GREEN"
     case "$REPORT_GRADE" in C) gcol="$C_YELLOW";; D|F) gcol="$C_RED";; esac
-    printf '  %sScore: %d/100 (%s)%s\n\n' "$gcol$C_BOLD" "$REPORT_SCORE" "$REPORT_GRADE" "$C_RESET"
+    printf '  %sScore: %d/100 (%s)%s   %scobertura: %d%% dos checks concluídos%s\n\n' \
+      "$gcol$C_BOLD" "$REPORT_SCORE" "$REPORT_GRADE" "$C_RESET" "$C_DIM" "$REPORT_COVERAGE" "$C_RESET"
   }
 }
 
@@ -169,11 +175,12 @@ report_render_json() {
     --argjson crit "$REPORT_CNT_critical" --argjson high "$REPORT_CNT_high" \
     --argjson med "$REPORT_CNT_medium" --argjson low "$REPORT_CNT_low" \
     --argjson pass "$REPORT_CNT_pass" --argjson skip "$REPORT_CNT_skipped" \
+    --argjson cov "$REPORT_COVERAGE" \
     --argjson findings "$findings_json" \
     '{tool:$tool, version:$version, hostname:$hostname, timestamp:$ts,
       score:$score, grade:$grade,
       summary:{critical:$crit, high:$high, medium:$med, low:$low,
-               pass:$pass, skipped:$skip},
+               pass:$pass, skipped:$skip, coverage_pct:$cov},
       findings:$findings}'
 }
 

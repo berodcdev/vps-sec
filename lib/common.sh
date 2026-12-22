@@ -185,6 +185,12 @@ config_defaults() {
   # Prazo (s) de cada chamada ao Docker — ver docker() acima.
   DOCKER_TIMEOUT=20
   BACKUP_WATCH=""
+  # Prazo (s) de cada módulo do audit.
+  AUDIT_MODULE_TIMEOUT=300
+  # fail2ban: nunca banir estes endereços. O IP da sessão SSH atual só entra
+  # com F2B_IGNORE_CURRENT_IP=yes (é permanente; IP dinâmico vira brecha).
+  F2B_IGNOREIP="127.0.0.1/8 ::1 100.64.0.0/10"
+  F2B_IGNORE_CURRENT_IP="no"
   BACKUP_DEFAULT_MAX_AGE_DAYS=2
 }
 
@@ -237,7 +243,8 @@ load_config() {
          ALERT_COOLDOWN GLOBAL_ALERT_CAP_HOUR GLOBAL_ALERT_CAP_HOUR_HIGH HEARTBEAT_INTERVAL \
          WEBHOOK_SECRET SCAN_INTERVAL INTEGRITY_WATCHLIST \
          CONTAINER_HEALTH_ENABLED CONTAINER_DOWN_ROUNDS RESTART_LOOP_DELTA BACKUP_WATCH \
-         BACKUP_DEFAULT_MAX_AGE_DAYS MONITOR_AUTOLEARN DOCKER_DOWN_ROUNDS DOCKER_TIMEOUT
+         BACKUP_DEFAULT_MAX_AGE_DAYS MONITOR_AUTOLEARN DOCKER_DOWN_ROUNDS DOCKER_TIMEOUT \
+         AUDIT_MODULE_TIMEOUT F2B_IGNOREIP F2B_IGNORE_CURRENT_IP
 }
 
 # Chaves aceitas no config: exatamente as que têm default.
@@ -311,7 +318,8 @@ config_validate() {
       *) if [[ "$value" == 0 ]]; then error "$key deve ser maior que zero"; failed=1; fi ;;
     esac
   done
-  for key in DIGEST_ENABLED SSH_ALERT_ON_SUCCESS MONITOR_AUTOLEARN CONTAINER_HEALTH_ENABLED; do
+  if [[ ! "$F2B_IGNOREIP" =~ ^[0-9A-Fa-f:./[:space:]]*$ ]]; then error "F2B_IGNOREIP aceita só IPs/CIDRs separados por espaço"; failed=1; fi
+  for key in DIGEST_ENABLED SSH_ALERT_ON_SUCCESS MONITOR_AUTOLEARN CONTAINER_HEALTH_ENABLED F2B_IGNORE_CURRENT_IP; do
     case "${!key}" in yes|no) : ;; *) error "$key deve ser yes ou no"; failed=1 ;; esac
   done
   case "$ALERT_MIN_SEVERITY" in info|low|medium|high|critical) : ;; *) error "ALERT_MIN_SEVERITY inválida"; failed=1 ;; esac

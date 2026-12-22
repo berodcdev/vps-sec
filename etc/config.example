@@ -112,3 +112,13 @@ DOCKER_TIMEOUT=20
 BACKUP_WATCH=""
 # Idade máxima (dias) usada quando um item de BACKUP_WATCH não especifica.
 BACKUP_DEFAULT_MAX_AGE_DAYS=2
+
+# ── Auditoria ───────────────────────────────────────────────────────────────
+# Prazo (s) de cada módulo; o que estourar vira SKIPPED (inconclusivo).
+AUDIT_MODULE_TIMEOUT=300
+
+# ── fail2ban (aplicado por: vps-sec harden --only SVC-001) ─────────────────
+# Endereços que nunca são banidos. 100.64.0.0/10 = Tailscale.
+F2B_IGNOREIP="127.0.0.1/8 ::1 100.64.0.0/10"
+# yes = acrescenta o IP da sessão SSH que roda o harden (permanente).
+F2B_IGNORE_CURRENT_IP="no"
