@@ -116,6 +116,9 @@ _handle_log_line() {
     alert_send "ssh_login_success" "$sev" "$details" \
       "Se não reconhece este acesso, rotacione chaves/senhas e revise o host" \
       "login:$user@$ip"
+    # O IP novo foi avisado uma vez; daqui em diante ele faz parte do histórico.
+    # Sem isso, cada login do mesmo IP voltava como "IP novo" a cada cooldown.
+    _ip_learn "$ip"
     log_file "ssh_login_success user=$user ip=$ip method=$method sev=$sev" \
       "$VPS_SEC_LOG_DIR/monitor.log"
     return 0
@@ -303,6 +306,10 @@ _burst_emit() {
   case "$f2b" in
     active)
       action="Ruído de varredura é esperado num host com SSH exposto. O fail2ban está ativo e bloqueando (${banned_now} IP(s) banido(s) agora)."
+      # Varredura rotineira já contida pelo fail2ban não é ação para ninguém:
+      # vai como 'low' (resumo diário e webhook), fora do Telegram por padrão.
+      # Só o salto de volume (critical acima) continua chegando ao celular.
+      [[ "$sev" == critical ]] || sev="low"
       ;;
     active-nojail)
       action="ATENÇÃO: o fail2ban está rodando mas a jail sshd NÃO está ativa — nenhuma tentativa está sendo bloqueada. Rode: vps-sec harden --only SVC-001"
@@ -400,4 +407,21 @@ _ip_known() {
   local ip="$1" f="$VPS_SEC_STATE/baseline/ips.txt"
   [[ -f "$f" ]] || return 1
   grep -qxF "$ip" "$f"
+}
+
+# Acrescenta um IP de login bem-sucedido ao histórico (máx. 500, mantém os
+# mais recentes). Falha aqui nunca derruba o monitor.
+_ip_learn() {
+  local ip="$1" f="$VPS_SEC_STATE/baseline/ips.txt"
+  [[ -d "${f%/*}" ]] || return 0
+  _ip_known "$ip" && return 0
+  { printf '%s\n' "$ip" >>"$f"; } 2>/dev/null || return 0
+  if (( $(wc -l <"$f") > 500 )); then
+    if tail -n 500 "$f" >"$f.tmp" 2>/dev/null; then
+      mv -f "$f.tmp" "$f" 2>/dev/null || rm -f "$f.tmp"
+    else
+      rm -f "$f.tmp"
+    fi
+  fi
+  return 0
 }

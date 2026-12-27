@@ -312,7 +312,7 @@ nele). Tipos agrupados:
 - **estado do host**: `file_integrity`, `file_permissions`, `new_listening_port`, `ufw_disabled`
 - **containers**: `new_docker_container`, `container_down`, `container_unhealthy`,
   `container_restart_loop`, `containers_all_down`, `docker_daemon_down`
-- **auditoria/hardening**: `audit_finding`, `audit_finding_resolved`, `harden_applied`, `harden_rollback`
+- **auditoria/hardening**: `audit_finding`, `audit_finding_resolved`, `audit_initial`, `harden_applied`, `harden_rollback`
 - **o próprio agente**: `heartbeat`, `agent_start`, `agent_stop`, `agent_uninstalled`,
   `agent_tampered`, `alert_storm`, `digest`, `test`
 

@@ -83,7 +83,7 @@ chk "com as tentativas"             "$(attackers_top_json 5 | jq -r '.[0].failed
 rm -f "$VPS_SEC_STATE/attackers.tsv"
 f2b_state(){ echo active; }; f2b_banned_ips(){ printf '89.252.135.113\n203.0.113.1\n'; }
 SENT=""; _burst_emit window 1785270748 1785274362 18 $'89.252.135.113 18\n'
-chk "severidade normal com fail2ban" "$(field 3)" "high"
+chk "varredura contida pelo fail2ban → low" "$(field 3)" "low"
 chk "banidos agora"                  "$(det .fail2ban.currently_banned)" "2"
 chk "banidos desta janela"           "$(det .fail2ban.banned_from_this_window)" "1"
 chk "ação informa que está ativo"    "$(printf '%s' "$SENT" | grep -c 'está ativo e bloqueando')" "1"

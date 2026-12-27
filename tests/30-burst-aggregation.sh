@@ -117,7 +117,7 @@ for v in 40 45 50; do printf '%s\n' "$v" >>"$VPS_SEC_STATE/burst-history.txt"; d
 SENT=""; _burst_emit window 1 2 300 '9.9.9.9 300\n' 
 chk "3x acima da média → critical" "$(field 3)" "critical"
 SENT=""; _burst_emit window 1 2 50 '9.9.9.9 50\n' 
-chk "volume normal → high" "$(field 3)" "high"
+chk "volume normal com fail2ban ativo → low (só resumo)" "$(field 3)" "low"
 
 echo "== outros eventos não regrediram =="
 SENT=""; _handle_log_line "$(mkline $FAKE_NOW 'new user: name=hacker, UID=1001')"

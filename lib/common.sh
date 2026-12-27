@@ -176,7 +176,7 @@ config_defaults() {
   TELEGRAM_CHAT_ID=""
   # O que chega ao Telegram, e a partir de que severidade o celular toca
   # (abaixo disso a mensagem chega sem som).
-  TELEGRAM_MIN_SEVERITY="low"
+  TELEGRAM_MIN_SEVERITY="medium"
   TELEGRAM_NOTIFY_SEVERITY="high"
   # Sinal de vida (s). 0 desliga. Vai ao webhook (evento heartbeat) e/ou a
   # HEARTBEAT_URL — um "dead-man's switch" externo (healthchecks.io, Uptime

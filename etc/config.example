@@ -12,7 +12,7 @@ TELEGRAM_BOT_TOKEN=""
 TELEGRAM_CHAT_ID=""
 # O que chega ao Telegram: info|low|medium|high|critical (resumo diário e
 # teste chegam sempre).
-TELEGRAM_MIN_SEVERITY="low"
+TELEGRAM_MIN_SEVERITY="medium"
 # A partir de qual severidade o celular toca; abaixo disso chega sem som.
 TELEGRAM_NOTIFY_SEVERITY="high"
 

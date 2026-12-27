@@ -29,6 +29,7 @@
         "alert_storm",
         "audit_finding",
         "audit_finding_resolved",
+        "audit_initial",
         "container_down",
         "container_restart_loop",
         "container_unhealthy",

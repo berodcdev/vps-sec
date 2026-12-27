@@ -2,6 +2,19 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.0.1] - 2026-12-26
+
+Menos ruído no celular, sem perder o que exige ação.
+
+### Alterado
+- Primeira auditoria de um host manda **um** resumo ("Auditoria inicial") em
+  vez de uma mensagem por problema.
+- Força bruta já contida pelo fail2ban vai como `low` (resumo diário/webhook).
+  Sem fail2ban protegendo ou com salto de volume continua `critical`.
+- Login de IP novo avisa uma vez e o IP entra no histórico; antes repetia a
+  cada janela de cooldown.
+- `TELEGRAM_MIN_SEVERITY` padrão passa de `low` para `medium`.
+
 ## [1.0.0] - 2026-12-22
 
 Primeira release assinada. Hosts com versões anteriores migram sozinhos para

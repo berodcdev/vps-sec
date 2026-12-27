@@ -44,11 +44,22 @@ edite `/etc/vps-sec/config` e reinicie o monitor
 
 | Config | Padrão | Efeito |
 |---|---|---|
-| `TELEGRAM_MIN_SEVERITY` | `low` | abaixo disso não vai ao Telegram |
+| `TELEGRAM_MIN_SEVERITY` | `medium` | abaixo disso não vai ao Telegram |
 | `TELEGRAM_NOTIFY_SEVERITY` | `high` | a partir disso **toca**; abaixo chega sem som |
 
 O resumo diário (08:00) e o teste chegam sempre, sem som. O heartbeat nunca vai
-ao Telegram. Exemplo de mensagem:
+ao Telegram.
+
+Para não virar ruído, o que é rotina fica só no resumo diário:
+
+- varredura de força bruta já contida pelo fail2ban (`low`). Chega ao celular
+  quando o fail2ban não está protegendo ou quando o volume dispara (`critical`);
+- login de um usuário comum vindo de um IP já conhecido (`low`). Um IP novo
+  avisa uma vez (`high`) e entra no histórico;
+- problema de auditoria resolvido (`low`).
+
+A primeira auditoria de um host manda **um** resumo ("Auditoria inicial") em
+vez de uma mensagem por problema; depois disso só problemas novos geram alerta. Exemplo de mensagem:
 
 ```
 🔴 Ataque de força bruta no SSH

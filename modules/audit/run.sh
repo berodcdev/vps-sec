@@ -138,8 +138,8 @@ _audit_alert_new_findings() {
   # canal de alerta a função retornava cedo e o arquivo nunca era escrito — então,
   # ao configurar o webhook semanas depois, TODOS os findings antigos chegavam
   # de uma vez como se fossem novos.
-  local prev_ids=""
-  [[ -f "$prev" ]] && prev_ids="$(sort -u "$prev")"
+  local prev_ids="" first_run=1
+  [[ -f "$prev" ]] && { prev_ids="$(sort -u "$prev")"; first_run=0; }
   printf '%s\n' "$cur_ids" >"$prev" 2>/dev/null || true
 
   alert_channels_configured || return 0
@@ -147,6 +147,24 @@ _audit_alert_new_findings() {
 
   # shellcheck source=/dev/null
   . "$VPS_SEC_PREFIX/lib/alert.sh"
+
+  # Primeira auditoria do host: tudo é "novo". Um alerta por finding virava
+  # uma rajada de mensagens no celular a cada instalação. Vai UM resumo só;
+  # a partir daí, apenas o que surgir de novo gera alerta individual.
+  if (( first_run )); then
+    [[ -n "$cur_ids" ]] || return 0
+    local summary
+    summary="$(jq -c '[.findings[] | select(.status=="FAIL") |
+                 select(.severity=="critical" or .severity=="high")] as $f
+               | {critical:([$f[] | select(.severity=="critical")] | length),
+                  high:([$f[] | select(.severity=="high")] | length),
+                  findings:($f | sort_by(if .severity=="critical" then 0 else 1 end)
+                               | map({id, title}))}' <<<"$current_json" 2>/dev/null)" || return 0
+    alert_send "audit_initial" "medium" "$summary" \
+      "Relatório completo no host: vps-sec audit. Daqui em diante só problemas NOVOS geram alerta." \
+      "audit_initial"
+    return 0
+  fi
 
   # Resolvidos: estavam no anterior e sumiram. Um evento só, com a lista —
   # fecha o ciclo no receptor (ticket/alerta aberto pode ser encerrado).

@@ -121,7 +121,7 @@ def titles: {
   file_integrity:"Arquivo crítico alterado", file_permissions:"Permissão perigosa em arquivo",
   agent_tampered:"Código do vps-sec adulterado", agent_start:"Monitor iniciado",
   agent_stop:"Monitor parado", agent_uninstalled:"vps-sec desinstalado",
-  alert_storm:"Excesso de alertas", audit_finding:"Auditoria: problema novo",
+  alert_storm:"Excesso de alertas", audit_initial:"Auditoria inicial", audit_finding:"Auditoria: problema novo",
   audit_finding_resolved:"Auditoria: problema resolvido", harden_applied:"Hardening aplicado",
   harden_rollback:"Hardening revertido", digest:"Resumo diário", heartbeat:"Sinal de vida",
   test:"Teste de alerta" };
@@ -134,6 +134,7 @@ def labels: {
   restarts:"reinícios", events_24h:"eventos 24h", top_attacker_ips:"principais atacantes",
   audit_score:"score", audit_grade:"nota", security_updates_pending:"atualizações de segurança",
   repeat_offenders:"reincidentes", attackers_known:"atacantes conhecidos",
+  critical:"críticos", high:"altos", findings:"problemas",
   spooled_alerts:"alertas na fila", dead_letters:"alertas recusados", state_changes_24h:"mudanças absorvidas 24h" };
 def skip: ["period_start","period_end","window_seconds","monitor_uptime_seconds","signed","host"];
 def icon: {critical:"🔴", high:"🟠", medium:"🟡", low:"🔵", info:"⚪"}[.] // "⚪";
@@ -187,7 +188,7 @@ _tg_render() {
 # Quais eventos vão ao Telegram. Resumo diário e teste vão sempre.
 _tg_wants() { # <event_type> <severity>
   case "$1" in digest|test) return 0 ;; heartbeat) return 1 ;; esac
-  (( $(severity_rank "$2") >= $(severity_rank "${TELEGRAM_MIN_SEVERITY:-low}") ))
+  (( $(severity_rank "$2") >= $(severity_rank "${TELEGRAM_MIN_SEVERITY:-medium}") ))
 }
 
 # Chamada à Bot API. O token vai via --config no stdin (nunca no argv).
